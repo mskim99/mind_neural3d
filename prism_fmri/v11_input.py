@@ -115,7 +115,7 @@ for name, (src, lo, hi) in INPUTS.items():
         if best_state is not None and steps is None: net.load_state_dict(best_state)
         return net, tf, best_s
     pred = lambda net, tf, X: net(*tf(X)).detach().cpu().numpy()
-    E = {'width': D_}
+    E = {'width': int(D_)}
     # ① 선형 읽기: λ 5겹 CV (train 1,300 안)
     cv = {}
     for lam in LAMS:
