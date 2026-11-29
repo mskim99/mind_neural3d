@@ -13,6 +13,7 @@ from prism import build_from_ckpt
 p = argparse.ArgumentParser()
 for k in ('repo', 'data_root', 'ckpt', 'v9', 'v5', 'out'): p.add_argument('--' + k, required=True)
 p.add_argument('--subs', default='sub-0001,sub-0002,sub-0003,sub-0005,sub-0006,sub-0007,sub-0008')
+p.add_argument('--archs', default='H0,H1,H2,H3,H4'); p.add_argument('--tag', default='v15')   # 11-30 V-16: L0 · L0r (공유 선형 기준), 출력 이름
 p.add_argument('--nperm', type=int, default=5000); p.add_argument('--val_frac', type=float, default=0.15); p.add_argument('--lam_rank', type=float, default=1.0)
 a = p.parse_args()
 dev = 'cuda'; t0 = time.time(); os.makedirs(a.out, exist_ok=True); rng = np.random.default_rng(0); torch.manual_seed(0)
@@ -83,6 +84,11 @@ class Readout(nn.Module):
         for m in (self.lin, self.mlp[-1]): nn.init.zeros_(m.weight); nn.init.zeros_(m.bias)
     def forward(self, x):
         x = self.n(x); return self.lin(self.red(x).flatten(1)) + self.mlp(x.mean(1)), None
+class LinReadout(nn.Module):   # 11-30 V-16 L0: Linear Readout만 (LN → 토큰마다 384→8 → 펼쳐 Linear→o, Residual Refiner · 비선형 없음)
+    def __init__(self, d=384, o=2, r=8, n_tok=257):
+        super().__init__(); self.n = nn.LayerNorm(d); self.red = nn.Linear(d, r); self.lin = nn.Linear(n_tok * r, o); nn.init.zeros_(self.lin.weight); nn.init.zeros_(self.lin.bias)
+    def forward(self, x):
+        return self.lin(self.red(self.n(x)).flatten(1)), None
 class AttnPool(nn.Module):
     def __init__(self, d=384, o=2):
         super().__init__(); self.n = nn.LayerNorm(d); self.score = nn.Linear(d, 1); self.mlp = mlp(d, o); nn.init.zeros_(self.mlp[-1].weight); nn.init.zeros_(self.mlp[-1].bias)
@@ -98,7 +104,8 @@ class Shared(nn.Module):   # 피험자별 입력층(LN + Linear 384→384, 단�
         for k in s.unique().tolist():
             m = s == k; h[m] = self.inl[k](self.inn[k](x[m].float()))
         return self.body(h)
-ARCH = {'H0': (Readout, 2, False), 'H1': (AttnPool, 2, False), 'H2': (Readout, 12, False), 'H3': (Readout, 2, True), 'H4': (Readout, 12, True)}
+ARCH = {'H0': (Readout, 2, False), 'H1': (AttnPool, 2, False), 'H2': (Readout, 12, False), 'H3': (Readout, 2, True), 'H4': (Readout, 12, True), 'L0': (LinReadout, 2, False), 'L0r': (LinReadout, 2, True)}
+ARCH = {k: ARCH[k] for k in a.archs.split(',')}
 At = torch.as_tensor(A, dtype=torch.float32, device=dev)
 Ytr_t = torch.as_tensor(Ytr, dtype=torch.float32, device=dev); Etr_t = torch.as_tensor(Etr, dtype=torch.float32, device=dev); CTR_t = torch.as_tensor(np.searchsorted(CL, CTR), device=dev)
 to_pc = lambda out, o: out @ At if o == 12 else out
@@ -152,5 +159,5 @@ for name in ARCH:
     R['arch'][name] = {'configs': hv, 'chosen': GRID[cb], 'final_steps': st, 'n_params': int(sum(q.numel() for q in net.parameters())),
                        'n_params_body': int(sum(q.numel() for q in net.body.parameters())), 'test': per, 'mean_PC1': round(float(m1), 4), 'mean_pair_order': round(float(mo), 4)}
     print(f'{name} 고른 설정 {GRID[cb]} ({st} 스텝) → 7명 PC1 {m1:.4f} · 순서 {mo:.4f} | ' + ' '.join(f'{s[-2:]}:{per[s]["PC1"][0]:.3f}' for s in SB) + f' · {time.time() - t0:.0f}s', flush=True)
-json.dump(R, open(f'{a.out}/v15.json', 'w'), ensure_ascii=False, indent=1); np.savez(f'{a.out}/v15_attn.npz', **ATT)
+json.dump(R, open(f'{a.out}/{a.tag}.json', 'w'), ensure_ascii=False, indent=1); np.savez(f'{a.out}/{a.tag}_attn.npz', **ATT)
 print(f'V15_DONE · {time.time() - t0:.0f}s', flush=True)
