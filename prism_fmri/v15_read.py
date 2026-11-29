@@ -13,6 +13,7 @@ from prism import build_from_ckpt
 p = argparse.ArgumentParser()
 for k in ('repo', 'data_root', 'ckpt', 'v9', 'v5', 'out'): p.add_argument('--' + k, required=True)
 p.add_argument('--subs', default='sub-0001,sub-0002,sub-0003,sub-0005,sub-0006,sub-0007,sub-0008')
+p.add_argument('--export', default='')   # 11-30 V-17: 'H3:lr:wd:steps' → 고르기 없이 그 설정으로 test 예측 + train 5겹 OOF μ · σ를 피험자별 json으로
 p.add_argument('--archs', default='H0,H1,H2,H3,H4'); p.add_argument('--tag', default='v15')   # 11-30 V-16: L0 · L0r (공유 선형 기준), 출력 이름
 p.add_argument('--nperm', type=int, default=5000); p.add_argument('--val_frac', type=float, default=0.15); p.add_argument('--lam_rank', type=float, default=1.0)
 a = p.parse_args()
@@ -41,10 +42,10 @@ Ytr = rtr / sdp; Yte = resid(TE, pc_raw(TE)) / sdp
 Eof = lambda ks: (T_all[[K9[k] for k in ks]] - np.stack([cmt[cat(k)] for k in ks])) / sdt
 Etr = Eof(TR); A = Vt[:2].T / sdp; assert np.allclose(Etr @ A, Ytr, atol=1e-6)
 CTR = np.array([cat(k) for k in TR]); CTE = np.array([cat(k) for k in TE])
-val = np.zeros(len(TR), bool)
+val = np.zeros(len(TR), bool); fold = np.zeros(len(TR), int)
 for c in CL:
     ii = np.array([i for i, k in enumerate(TR) if cat(k) == c]); val[rng.choice(ii, max(1, int(round(len(ii) * a.val_frac))), replace=False)] = True
-    rng.permutation(ii)   # V-14의 fold 섞기와 rng 순서를 맞춤 (분할 같게)
+    fold[rng.permutation(ii)] = np.arange(len(ii)) % 5   # V-14 · V-13과 같은 5겹 (rng 순서 같음)
 # ---- 특징 (피험자마다)
 CAP = {}
 class _Stop(Exception): pass
@@ -142,6 +143,27 @@ def train(name, rows, cfg, steps=None, eval_rows=None):
     if best_state is not None and steps is None: net.load_state_dict(best_state)
     return net, best_s, best
 fit_i, val_i = np.where(~val)[0], np.where(val)[0]
+if a.export:                                                                          # 11-30 V-17: H3 예측값 내보내기 (고르기 없음)
+    nm, lr_, wd_, st_ = a.export.split(':'); cfg = dict(lr=float(lr_), wd=float(wd_)); st_ = int(st_); o = ARCH[nm][1]; ARCH = {nm: ARCH[nm]}
+    net, _, _ = train(nm, np.arange(NT), cfg, steps=st_); TP = [predict(net, o, XTE[s], s)[0] for s in range(NS)]
+    OOF = np.zeros((NS, NT, 2)); sf = max(100, int(round(st_ * 0.8)))                    # 4겹 학습: 데이터 4/5 → 스텝도 4/5
+    for f_ in range(5):
+        tr_, va_ = np.where(fold != f_)[0], np.where(fold == f_)[0]; nf, _, _ = train(nm, tr_, cfg, steps=sf)
+        for s in range(NS): OOF[s, va_] = predict(nf, o, XTR[s, va_], s)[0]
+        print(f'  OOF 겹 {f_} · {time.time() - t0:.0f}s', flush=True)
+    for s in range(NS):
+        sn = SB[s].replace('sub-000', 's0'); te = test_score(TP[s]); oc = colcorr(OOF[s], Ytr)
+        mu, sd = OOF[s].mean(0), OOF[s].std(0); z = (TP[s] - mu) / sd
+        J = {'what': 'V-17: H3(피험자별 입력층 + 공유 Linear Readout · Residual Refiner + 짝 순위 손실) 질감 PC1 · PC2 예측, 7명 train 공유 학습 (v15_read.py --export)',
+             'sub': SB[s], 'arch': nm, 'cfg': cfg, 'steps': st_, 'oof_steps': sf, 'feature': '고정 기존 Ours(ausvp) Mixed Features [384:768] 프레임 평균 [257, 384]',
+             'target': 'V-10 · V-13과 같은 질감 PC1 · PC2 (category train 평균 뺀 값 / train σ, PC1 부호 = band_hi 양)',
+             'standardize': 'z = (pred − oof_mu) / oof_sd, oof = train 1,300 범주별 5겹(V-13과 같은 겹) out-of-fold 예측',
+             'oof_mu': [round(float(v), 5) for v in mu], 'oof_sd': [round(float(v), 5) for v in sd], 'oof_corr': [round(float(v), 4) for v in oc],
+             'test': te, 'test_pred_sd': [round(float(v), 4) for v in TP[s].std(0)], 'test_z_sd': [round(float(v), 4) for v in z.std(0)],
+             'pred': {k.split('/')[-1]: [round(float(v), 5) for v in TP[s][i]] for i, k in enumerate(TE)}}
+        json.dump(J, open(f'{a.out}/h3_pred_{sn}.json', 'w'), ensure_ascii=False, indent=1)
+        print(f'{sn}: test PC1 {te["PC1"][0]} · PC2 {te["PC2"][0]} | OOF 상관 {oc.round(4).tolist()} · μ {mu.round(3).tolist()} σ {sd.round(3).tolist()} → test z σ {z.std(0).round(3).tolist()}', flush=True)
+    print(f'V17_EXPORT_DONE · {time.time() - t0:.0f}s', flush=True); sys.exit()
 R = {'subs': SB, 'n_fit': len(fit_i), 'n_val': len(val_i), 'n_test': len(TE), 'lam_rank': a.lam_rank, 'grid': GRID, 'arch': {}}; ATT = {}
 for name in ARCH:
     o = ARCH[name][1]; hv = []
