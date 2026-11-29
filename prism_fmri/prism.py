@@ -231,7 +231,7 @@ class Prism(nn.Module):
     """encoder: 피험자별 fMRI ViT 리스트 (n_subjects개, 고정). ViT · Semantic · Variational은 피험자마다 따로 (각자 자기 피험자 데이터로만 학습).
     공유: Temporal Stem · SV Encoder · Perceptive(Subject Projector · 피험자 분류 · FiLM) · Transformer Decoder."""
     def __init__(self, encoder, n_classes, n_subjects, d=1024, splits=(384, 384, 256), dc=768, n_query=1374, dec_layers=2, n_frames=10,
-                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False):
+                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, app_in='all'):
         super().__init__()
         assert mem in ('cat', 'branch'); self.mem = mem; self.v_center = bool(v_center) and mem == 'branch'   # 11-13 새 구조 (맨 위 설명)
         assert mem == 'cat' or sem_clip == 'front', 'mem branch는 sem_clip front에서만'
@@ -258,7 +258,8 @@ class Prism(nn.Module):
         ds, dv, dp = splits
         self.comp_sel = bool(comp_sel)
         self.app_head = bool(app_head)
-        if self.app_head: self.app = nn.ModuleList([AppHead(d) for _ in range(K)])   # 11-28 F-1: 피험자별 Statistic Regressor (질감 PC1 · PC2)
+        self.app_in = app_in   # 11-29 F-3: 'all' = Mixed 1024 전체(F-1) · 'v' = Variational 갈래 [384:768]만
+        if self.app_head: self.app = nn.ModuleList([AppHead(d if app_in == 'all' else splits[1]) for _ in range(K)])   # 11-28 F-1: 피험자별 Statistic Regressor (질감 PC1 · PC2)
         if self.comp_sel:                                                   # 11-28 M-1 Component Selector: 갈래마다 채널 gate g_b = sigmoid(w_b) (처음 0.5) → Linear_b(g_b ⊙ Mixed) → 원래 폭 (자르기 대신)
             self.sel_w = nn.Parameter(torch.zeros(3, d)); self.sel_lin = nn.ModuleList([nn.Linear(d, w) for w in splits])
         assert arch in ('res', 'fig'); self.arch = arch
@@ -471,7 +472,7 @@ class Prism(nn.Module):
             s, v, p = (lin(mixed * g[i].to(mixed.dtype)) for i, lin in enumerate(self.sel_lin))
         else:
             s, v, p = mixed.split(self.splits, dim=-1)                              # 채널 분할 (학습 파라미터 없음)
-        if self.app_head: out['app'] = _route(self.app, subj, mixed.mean(1))        # 11-28 F-1: 자르기 전 Mixed Features 전체 → 질감 PC1 · PC2 [B, 2]
+        if self.app_head: out['app'] = _route(self.app, subj, (mixed if self.app_in == 'all' else v).mean(1))   # 11-28 F-1: 자르기 전 Mixed 전체 / 11-29 F-3 'v': Variational 갈래만 → 질감 PC1 · PC2 [B, 2]
         if bank_init: return {'bank_cur': self.bank_cur(p)}                         # P-5: Bank 채우기용 (학습 전 한 번)
         # Semantic (피험자별): 프레임 평균(정적 성분) → (front) CLIP Projection → 패치 16×16 격자 → ConvNeXt식 encoder → Semantic Features [B, 256, dc]
         st = s[:, :, 1:].mean(1)                                                     # [B, 256, ds]
@@ -623,7 +624,7 @@ def build_from_ckpt(ck, repo):
                   calib=bool(int(args.get('calib', 0) or 0)), shared_sv=bool(int(args.get('shared_sv', 0) or 0)),
                   calib_bound=float(args.get('calib_bound', 0) or 0), calib_renorm=bool(int(args.get('calib_renorm', 0) or 0)), oracle_sil=bool(args.get('oracle_sil', '') or ''), sil_tmpl=bool(args.get('sil_tmpl', '') or ''), lin_norm=bool(int(args.get('lin_norm', 0) or 0)), csr_drop=args.get('csr_drop', '') or '', no_frame_emb=bool(int(args.get('no_frame_emb', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
-                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)))
+                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), app_in=args.get('app_in', 'all') or 'all')
     check_load(model, ck['model'])
     return model
 
