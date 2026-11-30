@@ -1,8 +1,9 @@
 #!/bin/bash
 # B-0 2단계 (11-30, 사용자 확인 13:17): 외형 정답 N개(기본 100, 13 category 고르게, 학습 split만)
-#  14:00 총괄: 줄인 안 ① — 렌더 40뷰(TRELLIS 원래 150뷰, 시간 때문에) · 1병렬 · 출력 prism_b0/enc40 (2병렬은 공용 CPU가 바빠 1병렬보다 느렸음)
+#  14:31: 다른 사람 CPU 부하가 사라져 150뷰 2병렬이 물체당 207초(둘이 나눠 약 32개/시간)로 회복 → 원래 방식(150뷰 · 2병렬 · prism_b0/enc)으로 되돌림
+#  (14:00 줄인 안 ①은 VIEWS=40 NW=1 EO=$B/enc40으로 다시 쓸 수 있음)
 source "$(dirname "$0")/common.sh" || exit 1
-B=$W/prism_b0; N=${N:-100}; NW=${NW:-1}; VIEWS=${VIEWS:-40}; EO=${EO:-$B/enc40}; L=$B/uids_n$N.txt
+B=$W/prism_b0; N=${N:-100}; NW=${NW:-2}; VIEWS=${VIEWS:-150}; EO=${EO:-$B/enc}; L=$B/uids_n$N.txt
 if [ ! -s $L ]; then
   python3 - $DR/annotations/core_train_list.txt $N $B/uids_time.txt > $L <<'PY'
 import sys, random
