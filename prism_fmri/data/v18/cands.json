@@ -1,0 +1,12 @@
+{
+ "_설명": "V-18 갈래별 문장 후보 (11-30). {an} = 기존 Ours 기준 문장(예측 범주). pc1_cur는 V-8 ~ V-17의 쌍1 문장 그대로. 파일럿에서 ±1 조향해 그 갈래 값이 부호대로 움직이는 후보만 본 생성에 씀",
+ "pc1_cur": {"plus": "{an} with fine surface details and patterns", "minus": "{an} with a smooth plain surface"},
+ "pc2_a": {"plus": "{an} with a fine-grained, finely textured surface", "minus": "{an} with large bold patterns and broad color blocks"},
+ "pc2_b": {"plus": "{an} with tiny intricate details", "minus": "{an} with big simple shapes and wide stripes"},
+ "low_a": {"plus": "{an} with large bold color patches", "minus": "{an} with one uniform color"},
+ "low_b": {"plus": "{an} with big contrasting panels and wide stripes", "minus": "{an} with an evenly colored surface"},
+ "mid_a": {"plus": "{an} with medium-sized stripes, panels and seams", "minus": "{an} without any stripes or seams"},
+ "mid_b": {"plus": "{an} with visible ornaments and panel lines", "minus": "{an} with a clean surface without ornaments"},
+ "high_a": {"plus": "{an} with fine grainy texture and tiny speckles", "minus": "{an} with a perfectly smooth glossy surface"},
+ "high_b": {"plus": "{an} with rough detailed wood grain texture", "minus": "{an} with a polished smooth surface"}
+}

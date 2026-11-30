@@ -38,6 +38,8 @@ p.add_argument('--slat_text', default='')   # 외형 = 텍스트판, {이름: �
 p.add_argument('--text_model', default='microsoft/TRELLIS-text-base')
 p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D식 속도 차이 조향, --slat_text와 같이): {이름: {"plus": 문장, "minus": 문장, "alpha": α}}
 #   외형 단계 스텝마다 v = v_CFG(기준 문장) + α · [v(plus) − v(minus)] (차이에는 CFG 배율을 곱하지 않음, 모든 스텝). α = 0이거나 이름이 없으면 기준 그대로
+p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러 조향 세트 생성 {태그: {이름: 조향}} → <out>/<태그>/<이름>/<이름>.glb (--slat_text와 같이, --slat_steer 대신)
+#   조향 항목은 {"plus", "minus", "alpha"} 하나 또는 {"branches": [{"plus", "minus", "alpha"}, …]} (V-18 여러 갈래: v = v_CFG + Σ_k α_k · [v(plus_k) − v(minus_k)])
 p.add_argument('--gen_names', default='')   # gen: 이 목록(줄마다 이름)의 것만 생성
 p.add_argument('--pool', type=int, default=0)   # dino: 1이면 토큰 [1374, 1024] 대신 token_util.pool 요약 [54, 1024]만 저장 (V 시점 특징 정답용, 11-09)
 p.add_argument('--thr', type=int, default=235)   # dino: 물체 알파 문턱값 min(RGB) < thr (11-28 V-8 ㉣: 16×16 흐릿한 그림은 물체가 옅어 245)
@@ -99,22 +101,28 @@ if a.slat_text:
     assert all(same.values()) and dec and all(dec.values()), '텍스트판과 이미지판의 SLat 공간이 다름 → 외형만 바꿔 끼울 수 없음'
 if a.slat_t0 < 1: assert a.slat_pred and hasattr(pipe.slat_sampler, 'sample_once') and hasattr(pipe.slat_sampler, 'sigma_min'), 'SDEdit은 --slat_pred와 FlowEuler sampler 필요'
 STEER = {}; CUR = {'name': None}
-if a.slat_steer:
+RUNS = None
+if a.slat_steer or a.steer_runs:
     import json as _js
-    STEER = _js.load(open(a.slat_steer, encoding='utf-8')); assert a.slat_text, '--slat_steer는 --slat_text와 같이'
+    if a.steer_runs: RUNS = _js.load(open(a.steer_runs, encoding='utf-8')); STEER = {'_': 1}
+    else: STEER = _js.load(open(a.slat_steer, encoding='utf-8'))
+    assert a.slat_text, '--slat_steer · --steer_runs는 --slat_text와 같이'
     from trellis.pipelines.samplers import FlowEulerSampler as _FES
     _smp = TP.slat_sampler; _base_inf = type(_smp)._inference_model
     print('조향', len(STEER), '| sampler', type(_smp).__name__, flush=True)
 def set_steer(name):
     if not STEER: return
     st = STEER.get(name); _smp.__dict__.pop('_inference_model', None)
-    if not st or float(st['alpha']) == 0: return
-    cp, cm, al = TP.encode_text([st['plus']]), TP.encode_text([st['minus']]), float(st['alpha'])
+    if not st: return
+    br = [b for b in (st['branches'] if 'branches' in st else [st]) if float(b['alpha']) != 0]   # V-18: 갈래 여러 개 (하나면 종전과 같은 계산)
+    if not br: return
+    BR = [(TP.encode_text([b['plus']]), TP.encode_text([b['minus']]), float(b['alpha'])) for b in br]
     def inf(model, x_t, t, cond, **kw):
         v = _base_inf(_smp, model, x_t, t, cond, **kw)
         kw2 = {k: x for k, x in kw.items() if k not in ('neg_cond', 'cfg_strength', 'cfg_interval')}
-        d = _FES._inference_model(_smp, model, x_t, t, cp, **kw2) - _FES._inference_model(_smp, model, x_t, t, cm, **kw2)
-        return v + d * al
+        for cp, cm, al in BR:
+            v = v + (_FES._inference_model(_smp, model, x_t, t, cp, **kw2) - _FES._inference_model(_smp, model, x_t, t, cm, **kw2)) * al
+        return v
     _smp._inference_model = inf
 
 
@@ -252,9 +260,14 @@ elif a.mode == 'gscheck':
 else:
     from trellis.utils import postprocessing_utils, render_utils
     if a.ss_z: assert TP is not None, '--ss_z는 --slat_text와 같이'
-    files = sorted(glob.glob(f'{a.ss_z or a.pred}/*.npy'))[: a.limit or None]
-    if a.gen_names: _keep = {l.strip() for l in open(a.gen_names) if l.strip()}; files = [f for f in files if os.path.basename(f)[:-4] in _keep]
-    for i, f in enumerate(files):
+    files0 = sorted(glob.glob(f'{a.ss_z or a.pred}/*.npy'))[: a.limit or None]
+    if a.gen_names: _keep = {l.strip() for l in open(a.gen_names) if l.strip()}; files0 = [f for f in files0 if os.path.basename(f)[:-4] in _keep]
+    _out0 = a.out
+    for _tag in (RUNS or [None]):   # V-18 --steer_runs: 태그마다 조향표를 바꿔 끼우고 <out>/<태그>/ 아래에 생성
+      if _tag is not None:
+        STEER = RUNS[_tag]; a.out = f'{_out0}/{_tag}'; files = [f for f in files0 if os.path.basename(f)[:-4] in STEER]; print('조향 세트', _tag, len(files), flush=True)
+      else: files = files0
+      for i, f in enumerate(files):
         name = os.path.basename(f)[:-4]; od = f'{a.out}/{name}'
         if os.path.exists(f'{od}/{name}.glb'): continue
         t1 = time.time()
