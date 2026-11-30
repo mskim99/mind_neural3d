@@ -56,6 +56,9 @@ def init_render(engine='CYCLES', resolution=512, geo_mode=False):
     _pr = bpy.context.preferences.addons['cycles'].preferences
     _pr.compute_device_type = 'CUDA'; _pr.get_devices()
     for _d in _pr.devices: _d.use = (_d.type == 'CUDA')   # B-0: Blender 4.2 — CUDA 장치를 직접 켬
+    if os.environ.get('B0_GPU_DENOISE', '1') == '1':   # B-0: 노이즈 제거(OIDN)를 GPU에서 — 4.2 기본은 CPU라 공용 CPU가 바쁠 때 느림. 같은 OIDN, 장치만 다름
+        bpy.context.scene.cycles.denoising_use_gpu = True
+        bpy.context.scene.render.use_persistent_data = True
     
 def init_nodes(save_depth=False, save_normal=False, save_albedo=False, save_mist=False):
     if not any([save_depth, save_normal, save_albedo, save_mist]):
