@@ -231,7 +231,7 @@ class Prism(nn.Module):
     """encoder: 피험자별 fMRI ViT 리스트 (n_subjects개, 고정). ViT · Semantic · Variational은 피험자마다 따로 (각자 자기 피험자 데이터로만 학습).
     공유: Temporal Stem · SV Encoder · Perceptive(Subject Projector · 피험자 분류 · FiLM) · Transformer Decoder."""
     def __init__(self, encoder, n_classes, n_subjects, d=1024, splits=(384, 384, 256), dc=768, n_query=1374, dec_layers=2, n_frames=10,
-                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, app_in='all'):
+                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, app_in='all', sem_pool='attn'):
         super().__init__()
         assert mem in ('cat', 'branch'); self.mem = mem; self.v_center = bool(v_center) and mem == 'branch'   # 11-13 새 구조 (맨 위 설명)
         assert mem == 'cat' or sem_clip == 'front', 'mem branch는 sem_clip front에서만'
@@ -274,7 +274,9 @@ class Prism(nn.Module):
         # Semantic (피험자별 K벌)
         assert sem_clip in ('back', 'front'); self.sem_clip = sem_clip
         if mem == 'branch':                                                 # 11-13: attention pooling → CLIP Projection → 벡터 1개 → 토큰 1개
-            self.sem_pool = nn.ModuleList([nn.Sequential(nn.LayerNorm(ds), nn.Linear(ds, 1)) for _ in range(Ks)])   # patch마다 점수 → softmax = 어느 뇌 조각을 볼지
+            assert sem_pool in ('attn', 'mean'); self.sem_pool_mode = sem_pool   # 11-30 F-4: 'mean' = 파라미터 없는 패치 평균 (attention pooling 대신)
+            if sem_pool == 'attn': self.sem_pool = nn.ModuleList([nn.Sequential(nn.LayerNorm(ds), nn.Linear(ds, 1)) for _ in range(Ks)])   # patch마다 점수 → softmax = 어느 뇌 조각을 볼지
+            else: assert not region_w, 'sem_pool mean은 region_w 없이만'
             self.sem_clip_proj = nn.ModuleList([nn.Sequential(nn.LayerNorm(ds), nn.Linear(ds, 1024), nn.GELU(), nn.Linear(1024, 1024)) for _ in range(Ks)])
             self.sem_tok = nn.ModuleList([nn.Sequential(nn.LayerNorm(1024), nn.Linear(1024, dc)) for _ in range(Ks)])
         elif sem_clip == 'front':                                           # CLIP Projection이 경로 안 (Down Stage 앞)
@@ -296,14 +298,15 @@ class Prism(nn.Module):
             assert sem_clip == 'front', 'img_head는 sem_clip front에서만'
             self.sem_img = nn.ModuleList([nn.Sequential(nn.LayerNorm(1024), nn.Linear(1024, 1024), nn.GELU(), nn.Linear(1024, 1024)) for _ in range(Ks)])
         # Variational (피험자별 K벌)
-        assert var_heads in ('csr', 'sr', 'sil', 'view', 'shape'); self.var_heads = var_heads
+        assert var_heads in ('csr', 'sr', 'sil', 'view', 'shape', 'none'); self.var_heads = var_heads   # 11-30 F-4 'none': Variational head(Shape Head) · 그 손실 · Aggregate 없음, patch 토큰만 (--mem branch)
+        if var_heads == 'none': assert mem == 'branch' and not region_w and not v_res and not grl_v, "var_heads none은 --mem branch에서만 (region_w · v_res · GRL 없이)"
         self.csr_drop = set(csr_drop) if var_heads == 'csr' else set()      # 11-19 성분 소거 (csr만): 'c' · 's' · 'r' 중 뺄 head — head · 손실 · Aggregate 입력에서 모두 빠짐
         assert self.csr_drop <= set('csr') and len(self.csr_drop) < 3, 'csr_drop은 c · s · r 중 최대 2개'
         self.no_frame_emb = bool(no_frame_emb)                              # 11-19: Frame Embedding · time embedding을 0으로 (프레임 번호를 모델에 알려 주지 않음)
         if var_heads in ('sil', 'view', 'shape'):           # shape (11-09): 범주 안 개체 형상 차이 (물체마다 고정, 프레임마다 같은 정답)                                    # 11-09: V = 변하는 정보 (물체 평균 · 프레임 평균을 뺀 실루엣 / 시점 특징), head 하나
             assert vdim > 0, 'sil · view · shape는 vdim 필요'
             self.vhead = nn.ModuleList([PoseHead(2 * dv, vdim, head_dim) for _ in range(Ks)])
-        elif 's' not in self.csr_drop:
+        elif 's' not in self.csr_drop and var_heads != 'none':
             self.scale = nn.ModuleList([PoseHead(2 * dv, 1, head_dim) for _ in range(Ks)])
         if var_heads == 'csr':
             if 'c' not in self.csr_drop: self.center = nn.ModuleList([PoseHead(2 * dv, 2, head_dim) for _ in range(Ks)])
@@ -314,7 +317,7 @@ class Prism(nn.Module):
         nh, nv = {'csr': (3, 12), 'sr': (2, 4)}.get(var_heads, (1, vdim))
         if self.csr_drop: nh, nv = 3 - len(self.csr_drop), sum(n_ for k_, n_ in (('c', 2), ('s', 1), ('r', 9)) if k_ not in self.csr_drop)
         agg_in = nh * head_dim if var_mode == 'feat' else nv
-        self.aggregate = nn.ModuleList([nn.Sequential(nn.Linear(agg_in, dc), nn.GELU(), nn.LayerNorm(dc)) if var_mode == 'feat' else
+        if var_heads != 'none': self.aggregate = nn.ModuleList([nn.Sequential(nn.Linear(agg_in, dc), nn.GELU(), nn.LayerNorm(dc)) if var_mode == 'feat' else
                                         nn.Sequential(nn.Linear(agg_in, head_dim), nn.GELU(), nn.Linear(head_dim, dc), nn.GELU(), nn.LayerNorm(dc)) for _ in range(Ks)])
         # Perceptive (공유)
         self.grl_lam = 0.0                                                  # GRL 세기 (학습 스크립트가 스텝마다 정함)
@@ -477,7 +480,7 @@ class Prism(nn.Module):
         # Semantic (피험자별): 프레임 평균(정적 성분) → (front) CLIP Projection → 패치 16×16 격자 → ConvNeXt식 encoder → Semantic Features [B, 256, dc]
         st = s[:, :, 1:].mean(1)                                                     # [B, 256, ds]
         if self.mem == 'branch':                                                     # 11-13: attention pooling → CLIP Projection → 벡터 1개
-            sl = _route(self.sem_pool, subj, st).squeeze(-1).float()
+            sl = _route(self.sem_pool, subj, st).squeeze(-1).float() if self.sem_pool_mode == 'attn' else torch.zeros(st.shape[:2], device=st.device)   # F-4 mean: 점수 0 → softmax = 균등 1/256
             if hasattr(self, 'rw'): pw_s = self.rw.patch('s', subj); sl = sl + torch.log(pw_s + 1e-4); out['rw_s'] = pw_s   # 11-20 (b): 공통 영역 가중
             aw = torch.softmax(sl, -1); out['sem_attn'] = aw   # [B, 256] 어느 뇌 조각을 보나
             sv = _route(self.sem_clip_proj, subj, (aw[..., None].to(st.dtype) * st).sum(1))                     # [B, 1024]
@@ -507,12 +510,14 @@ class Prism(nn.Module):
         if self.sem_clip == 'back':
             out['sem_clip'] = F.normalize(_route(self.sem_proj, subj, out['sem_vec']), dim=-1)
         # Variational (피험자별): 프레임마다 [CLS; 패치 평균] → Scale · Ratio (csr: Center · Scale · Rotate) → Aggregate → Variational Features [B, T, dc]
-        if hasattr(self, 'rw'):                                                       # 11-20 (b): patch 평균 → 영역 가중 평균
+        if self.var_heads == 'none': var_feat = None                                  # 11-30 F-4: head 없음 → 아래 branch에서 patch 토큰만
+        elif hasattr(self, 'rw'):                                                       # 11-20 (b): patch 평균 → 영역 가중 평균
             pw_v = self.rw.patch('v', subj); out['rw_v'] = pw_v; wn = (pw_v / pw_v.sum(-1, keepdim=True))[:, None, :, None].to(v.dtype)
             vin = torch.cat([v[:, :, 0], (v[:, :, 1:] * wn).sum(2)], -1)
         else:
             vin = torch.cat([v[:, :, 0], v[:, :, 1:].mean(2)], -1)
-        if self.var_heads in ('sil', 'view', 'shape'):
+        if self.var_heads == 'none': pass
+        elif self.var_heads in ('sil', 'view', 'shape'):
             q, fq = _route(self.vhead, subj, vin); out['vt'] = q                    # [B, T, vdim] 표준화된 변화량
             feats = [fq]; vals = [q]
         elif hasattr(self, 'scale'):
@@ -525,9 +530,10 @@ class Prism(nn.Module):
         elif self.var_heads == 'sr':
             q, fq = _route(self.ratio, subj, vin); out['ratio'] = torch.sigmoid(q)  # [B, T, 3] 크기 비율 (가장 긴 변 = 1)
             feats = [fs, fq]; vals = [out['scale'][..., None], out['ratio']]                         # 실제 값 1+3
-        agg_in = torch.cat(feats if self.var_mode == 'feat' else vals, -1)          # feat: LayerNorm 특징 head 수×256
-        var_feat = _route(self.aggregate, subj, agg_in)
-        out['var_vec'] = var_feat.mean(1)
+        if self.var_heads != 'none':
+            agg_in = torch.cat(feats if self.var_mode == 'feat' else vals, -1)          # feat: LayerNorm 특징 head 수×256
+            var_feat = _route(self.aggregate, subj, agg_in)
+            out['var_vec'] = var_feat.mean(1)
         if self.mem == 'branch':                                                     # 11-13: head 토큰 T개 + patch 토큰 (평균 안 냄) → Variational Features [B, T + T·256 (v_center: + 256), dc]
             vp = v[:, :, 1:]; te = self.time_emb(frame_idx) * (0.0 if self.no_frame_emb else 1.0)   # [B, T, 256, dv], [B, T, dc]
             if self.v_pool > 1:                                                      # 이웃 patch k×k 평균 (16×16 → (16/k)²)
@@ -538,7 +544,8 @@ class Prism(nn.Module):
                                 (_route(self.var_tok_r, subj, vp - vm[:, None]) + self.var_pos + te[:, :, None] + self.type_emb[3]).flatten(1, 2)], 1)
             else:
                 pt = (_route(self.var_tok, subj, vp) + self.var_pos + te[:, :, None] + self.type_emb[2]).flatten(1, 2)
-            var_feat = torch.cat([var_feat + self.type_emb[1] + te, pt], 1)
+            if var_feat is None: var_feat = pt; out['var_vec'] = pt.mean(1)            # F-4: head 토큰 T개 없이 patch 토큰만
+            else: var_feat = torch.cat([var_feat + self.type_emb[1] + te, pt], 1)
             if hasattr(self, 'rw'):                                                  # 11-20 (b): V patch 토큰마다 디코더 cross-attention 점수에 더할 log(가중 / patch 평균), head 토큰은 0
                 k = self.v_pool; pp = out['rw_v'].reshape(B, 16 // k, k, 16 // k, k).mean((2, 4)).flatten(1)   # [B, (16/k)²]
                 lb = torch.log(pp / pp.mean(-1, keepdim=True) + 1e-4)
@@ -624,7 +631,7 @@ def build_from_ckpt(ck, repo):
                   calib=bool(int(args.get('calib', 0) or 0)), shared_sv=bool(int(args.get('shared_sv', 0) or 0)),
                   calib_bound=float(args.get('calib_bound', 0) or 0), calib_renorm=bool(int(args.get('calib_renorm', 0) or 0)), oracle_sil=bool(args.get('oracle_sil', '') or ''), sil_tmpl=bool(args.get('sil_tmpl', '') or ''), lin_norm=bool(int(args.get('lin_norm', 0) or 0)), csr_drop=args.get('csr_drop', '') or '', no_frame_emb=bool(int(args.get('no_frame_emb', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
-                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), app_in=args.get('app_in', 'all') or 'all')
+                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn')
     check_load(model, ck['model'])
     return model
 
