@@ -40,6 +40,10 @@ p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D�
 #   외형 단계 스텝마다 v = v_CFG(기준 문장) + α · [v(plus) − v(minus)] (차이에는 CFG 배율을 곱하지 않음, 모든 스텝). α = 0이거나 이름이 없으면 기준 그대로
 p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러 조향 세트 생성 {태그: {이름: 조향}} → <out>/<태그>/<이름>/<이름>.glb (--slat_text와 같이, --slat_steer 대신)
 #   조향 항목은 {"plus", "minus", "alpha"} 하나 또는 {"branches": [{"plus", "minus", "alpha"}, …]} (V-18 여러 갈래: v = v_CFG + Σ_k α_k · [v(plus_k) − v(minus_k)])
+#   11-30 V-18b 이미지 쌍 갈래: {"img_plus": [[png, op], …], "img_minus": [[png, op], …], "alpha": α, "scale": s} (op = raw · sharp · blur)
+#     d_img = 평균_i [v_img(x_t, t, c⁺_i) − v_img(x_t, t, c⁻_i)], v_img = 이미지판(image-large) 외형 flow, c = dino 모드와 같은 전처리(흰 배경 문턱값 alpha) + get_cond
+#     → v = v_CFG(텍스트판) + α · s · d_img (이미지판 · 텍스트판 v를 섞는 것은 원 논문에 없는 조합 — 두 판의 SLat 정규화 · 디코더가 같은 것은 시작할 때 확인)
+#   STEER_NORM_LOG=<jsonl>: 스텝 · 갈래마다 ‖차이‖(α · s 곱하기 전) 기록 (V-18b 짧은 확인: ‖d_img‖ / ‖d_text‖ 비)
 p.add_argument('--gen_names', default='')   # gen: 이 목록(줄마다 이름)의 것만 생성
 p.add_argument('--pool', type=int, default=0)   # dino: 1이면 토큰 [1374, 1024] 대신 token_util.pool 요약 [54, 1024]만 저장 (V 시점 특징 정답용, 11-09)
 p.add_argument('--thr', type=int, default=235)   # dino: 물체 알파 문턱값 min(RGB) < thr (11-28 V-8 ㉣: 16×16 흐릿한 그림은 물체가 옅어 245)
@@ -48,12 +52,13 @@ p.add_argument('--ss_z', default='')   # gen (11-10, B 3단계): 1단계(형상)
 p.add_argument('--ss_noise', default='cuda', choices=['cuda', 'cpu'])   # ss (11-12, 판정 1c): cpu면 TRELLIS sample_sparse_structure처럼 CPU에서 noise를 뽑아 옮김 → bs 1 · 같은 seed면 gen의 1단계 z와 같음
 p.add_argument('--z32', type=int, default=0)   # ss: 1이면 z를 fp16으로 줄이지 않고 그대로 저장 (V-4c, --pred 경로와 같은 점유를 얻으려고)
 p.add_argument('--ss_rng', type=int, default=0)   # gen --ss_z (11-25, V-4c): 1이면 seed 뒤에 형상 단계가 쓰는 CPU noise [1, 8, 16³]를 한 번 뽑아 버림 → 외형 단계 noise가 --pred 경로와 같은 무작위 수에서 시작
+p.add_argument('--img_sigma', type=float, default=3.0)   # V-18b op: blur = 가우시안 σ px, sharp = unsharp mask (같은 σ, 150 %) — 원본 1024² 프레임에서 (추정 기본값)
 p.add_argument('--model', default='')   # 비우면 HF 캐시의 TRELLIS-image-large 스냅샷 폴더를 직접 씀 (오프라인)
 a = p.parse_args()
 
 if a.mode == 'gen':   # 11-28: 생성(약 18 GB)과 평가 텍스처 지표(LPIPS 약 13 GB)를 GPU 0에서 한 번에 하나만 — 같은 잠금 파일 + 잠근 뒤 남은 메모리 확인 (메모리만 보면 둘이 동시에 시작해 OOM)
     import fcntl, subprocess
-    _lk = open('/home/oem/jhj/MinD-3D++/gpu_heavy.lock', 'w'); fcntl.flock(_lk, fcntl.LOCK_EX)
+    _lk = open(os.environ.get('GEN_LOCK', '/home/oem/jhj/MinD-3D++/gpu_heavy.lock'), 'w'); fcntl.flock(_lk, fcntl.LOCK_EX)   # 11-30 V-18 갈래 동시 실행: GEN_LOCK로 갈래마다 다른 잠금 파일 (Pro6000 96 GB, 남은 메모리 확인은 그대로)
     _dev = os.environ.get('CUDA_VISIBLE_DEVICES', '0').split(',')[0]
     while int(subprocess.check_output(['nvidia-smi', '-i', _dev, '--query-gpu=memory.free', '--format=csv,noheader,nounits']).split()[0]) < 19000: time.sleep(20)
 
@@ -110,18 +115,43 @@ if a.slat_steer or a.steer_runs:
     from trellis.pipelines.samplers import FlowEulerSampler as _FES
     _smp = TP.slat_sampler; _base_inf = type(_smp)._inference_model
     print('조향', len(STEER), '| sampler', type(_smp).__name__, flush=True)
+import json
+NLOG = open(os.environ['STEER_NORM_LOG'], 'a') if os.environ.get('STEER_NORM_LOG') else None
+IMGC = {}
+def img_cond(path, op):   # V-18b: 학습 물체 자극 프레임 → (가공) → dino 모드와 같은 전처리 → 이미지판 조건 (같은 것은 한 번만)
+    if (path, op) not in IMGC:
+        from PIL import ImageFilter
+        im = Image.open(path).convert('RGB'); rgb0 = np.asarray(im)
+        if op == 'blur': im = im.filter(ImageFilter.GaussianBlur(a.img_sigma))
+        elif op == 'sharp': im = im.filter(ImageFilter.UnsharpMask(radius=a.img_sigma, percent=150, threshold=0))
+        else: assert op == 'raw', op
+        alpha = ((rgb0.min(2) < 235) * 255).astype(np.uint8)
+        img = pipe.preprocess_image(Image.fromarray(np.dstack([np.asarray(im), alpha]), 'RGBA'))
+        if len(IMGC) < 8: os.makedirs(f'{_out_root}/_pairs', exist_ok=True); img.save(f"{_out_root}/_pairs/{os.path.basename(os.path.dirname(path))}_{os.path.basename(path)[:-4]}_{op}.png")
+        with torch.no_grad(): IMGC[(path, op)] = pipe.get_cond([img])['cond']
+    return IMGC[(path, op)]
 def set_steer(name):
     if not STEER: return
     st = STEER.get(name); _smp.__dict__.pop('_inference_model', None)
     if not st: return
     br = [b for b in (st['branches'] if 'branches' in st else [st]) if float(b['alpha']) != 0]   # V-18: 갈래 여러 개 (하나면 종전과 같은 계산)
     if not br: return
-    BR = [(TP.encode_text([b['plus']]), TP.encode_text([b['minus']]), float(b['alpha'])) for b in br]
+    BR = [(('img', [img_cond(*x) for x in b['img_plus']], [img_cond(*x) for x in b['img_minus']]) if 'img_plus' in b else ('txt', TP.encode_text([b['plus']]), TP.encode_text([b['minus']])),
+           float(b['alpha']) * float(b.get('scale', 1.0))) for b in br]
+    FMI = pipe.models['slat_flow_model']
     def inf(model, x_t, t, cond, **kw):
         v = _base_inf(_smp, model, x_t, t, cond, **kw)
         kw2 = {k: x for k, x in kw.items() if k not in ('neg_cond', 'cfg_strength', 'cfg_interval')}
-        for cp, cm, al in BR:
-            v = v + (_FES._inference_model(_smp, model, x_t, t, cp, **kw2) - _FES._inference_model(_smp, model, x_t, t, cm, **kw2)) * al
+        for j, ((kind, cp, cm), al) in enumerate(BR):
+            if kind == 'txt': d = _FES._inference_model(_smp, model, x_t, t, cp, **kw2) - _FES._inference_model(_smp, model, x_t, t, cm, **kw2)
+            else:   # SparseTensor는 0 + 와 나누기를 피함 (기존 코드가 쓰는 − · × 만)
+                d = None
+                for p_, m_ in zip(cp, cm):
+                    e = _FES._inference_model(_smp, FMI, x_t, t, p_, **kw2) - _FES._inference_model(_smp, FMI, x_t, t, m_, **kw2); d = e if d is None else d + e
+                d = d * (1.0 / len(cp))
+            if NLOG is not None:
+                NLOG.write(json.dumps({'tag': CUR.get('tag'), 'name': name, 'br': j, 'kind': kind, 't': round(float(t), 4), 'd': float(d.feats.float().norm()), 'v': float(v.feats.float().norm())}) + chr(10)); NLOG.flush()
+            v = v + d * al
         return v
     _smp._inference_model = inf
 
@@ -263,9 +293,10 @@ else:
     files0 = sorted(glob.glob(f'{a.ss_z or a.pred}/*.npy'))[: a.limit or None]
     if a.gen_names: _keep = {l.strip() for l in open(a.gen_names) if l.strip()}; files0 = [f for f in files0 if os.path.basename(f)[:-4] in _keep]
     _out0 = a.out
+    _out_root = a.out
     for _tag in (RUNS or [None]):   # V-18 --steer_runs: 태그마다 조향표를 바꿔 끼우고 <out>/<태그>/ 아래에 생성
       if _tag is not None:
-        STEER = RUNS[_tag]; a.out = f'{_out0}/{_tag}'; files = [f for f in files0 if os.path.basename(f)[:-4] in STEER]; print('조향 세트', _tag, len(files), flush=True)
+        STEER = RUNS[_tag]; CUR['tag'] = _tag; a.out = f'{_out0}/{_tag}'; files = [f for f in files0 if os.path.basename(f)[:-4] in STEER]; print('조향 세트', _tag, len(files), flush=True)
       else: files = files0
       for i, f in enumerate(files):
         name = os.path.basename(f)[:-4]; od = f'{a.out}/{name}'
