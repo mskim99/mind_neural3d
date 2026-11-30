@@ -21,7 +21,7 @@ L=$W/logs/v18.log
 if [ -f $L ]; then
   echo "--- 본 생성: $(grep -a "V-18 시작" $L | cut -c1-110)"; grep -aE "^STAGE|^STEER|^CV|DIAG_READY|V18_DONE|Error|Traceback|없음|다른 사람" $L | tail -5 | cut -c1-180
   for d in $(ls -d $H/s0*/*/ 2>/dev/null | grep -vE "/(diag|react|yawg)/$"); do s=$(basename $(dirname $d)); n=$(basename $d)
-    row "  ${n}_$s" $(ls $d/glb/*/*.glb 2>/dev/null | wc -l) 104 $(ts $L "${n}_$s 생성 시작"); done
+    row "  ${n}_$s" $(ls $d/glb/*/*/*.glb 2>/dev/null | wc -l) 104 $(ts $L "${n}_$s 생성 시작"); done
 fi
 echo "(조향 세트 104개: 한 갈래 약 25분, 갈래가 늘면 외형 단계 계산이 늘어 더 걸림 — 추정)"
 echo "--- GPU 1: $(nvidia-smi -i 1 --query-gpu=memory.used,utilization.gpu --format=csv,noheader) · 디스크 $(df -h $W | tail -1 | awk '{print $4" 남음 ("$5")"}')"
