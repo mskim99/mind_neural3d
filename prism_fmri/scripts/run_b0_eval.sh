@@ -17,6 +17,7 @@ print('z', len(U), '| 섞은 z 제자리', int((P == np.arange(len(U))).sum()), 
 PY
 SETS="b0_inj=$B/z_gt.json"; [ "${SKIP_SHUF:-0}" = 1 ] || SETS="$SETS b0_shuf=$B/z_shuf.json"
 for kv in $SETS; do n=${kv%%=*}; j=${kv#*=}; mkdir -p $B/$n
+  if [ $n = b0_shuf ] && [ $(date +%H%M) -ge ${SHUF_DEADLINE:-2030} ]; then echo "B0SKIP|b0_shuf|$(date +%H:%M) — 끝 추정이 21:30을 넘어 (나) 섞은 z 대조를 뺌 (총괄 14:00)"; SETS=${SETS% b0_shuf=*}; continue; fi
   wait_gpu_free b0_$n
   echo "=== $n 생성 시작 $(date +%H:%M:%S)"
   trel gen --pred $TOK --slat_text $P0 --text_model $TM --film $CK --film_z $j --out $B/$n/glb | grep -E "GEN_DONE|Error|주입|없음"

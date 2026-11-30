@@ -15,6 +15,7 @@ p.add_argument('--bs', type=int, default=4)
 p.add_argument('--val_frac', type=float, default=0.1)
 p.add_argument('--every', type=int, default=100)
 p.add_argument('--seed', type=int, default=0)
+p.add_argument('--min_n', type=int, default=10)   # 확인 실행용
 p.add_argument('--trellis_repo', default='/home/oem/jhj/meshgen_tools/repo/third_party/TRELLIS')
 p.add_argument('--text_model', default='microsoft/TRELLIS-text-base')
 a = p.parse_args()
@@ -45,7 +46,7 @@ for f in sorted(os.listdir(f'{a.enc}/latents')):
     uid = f[:-4]; key = [k for k in TG if k.endswith('/' + uid)]
     if len(key) != 1 or not TG[key[0]][1]: print('정답 없음 건너뜀', uid); continue
     z = np.load(f'{a.enc}/latents/{f}'); D.append(dict(key=key[0], cat=key[0].split('/')[0], feats=torch.from_numpy(z['feats']).float(), coords=torch.from_numpy(z['coords'].astype(np.int32)), z=torch.tensor(TG[key[0]][0]).float()))
-assert len(D) >= 10, len(D)
+assert len(D) >= a.min_n, len(D)
 perm = rng.permutation(len(D)); nv = max(1, int(round(len(D) * a.val_frac))); VA = [D[i] for i in perm[:nv]]; TR = [D[i] for i in perm[nv:]]
 print(f'물체 {len(D)} · 학습 {len(TR)} · 검증 {len(VA)} · category {len(set(d["cat"] for d in D))}', flush=True)
 with torch.no_grad():
