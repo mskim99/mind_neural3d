@@ -7,5 +7,5 @@ wait_gpu_free b0_train
 until [ "$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)" -ge ${FREE_MB:-12000} ]; do sleep 30; done
 echo "=== 학습 시작 $(date +%H:%M:%S) · 외형 정답 $(ls $EO/latents | wc -l)개 ($EO)"
 (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python $PR/b0/b0_train.py --enc $EO --target $TGT/app_target.npz --out $B/train \
-   --steps ${STEPS:-3000} --lr ${LR:-1e-4} --bs ${BS:-4}) || { echo "학습 실패"; exit 1; }
+   --steps ${STEPS:-3000} --lr ${LR:-1e-4} --bs ${BS:-4} --every ${EVERY:-100}) || { echo "학습 실패"; exit 1; }
 [ "${EVAL:-1}" = 1 ] && bash $PR/scripts/run_b0_eval.sh
