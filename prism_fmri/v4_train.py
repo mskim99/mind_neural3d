@@ -19,12 +19,15 @@
 import os, sys, glob, json, time, argparse
 import numpy as np
 p = argparse.ArgumentParser()
-p.add_argument('mode', choices=['encz', 'train', 'genz'])
+p.add_argument('mode', choices=['encz', 'iouz', 'train', 'genz'])
 p.add_argument('--tgt', default='/home/oem/jhj/MinD-3D++/data/shape_targets'); p.add_argument('--out', required=True)
 p.add_argument('--cond', default='tok', choices=['tok', 'tokv']); p.add_argument('--data', default=''); p.add_argument('--z', default='')
 p.add_argument('--steps', type=int, default=4000); p.add_argument('--bs', type=int, default=8); p.add_argument('--lr', type=float, default=1e-5); p.add_argument('--lr_new', type=float, default=1e-4)
 p.add_argument('--save', default='2000,4000'); p.add_argument('--tok_noise', type=float, default=0.36); p.add_argument('--p_uncond', type=float, default=0.1)
 p.add_argument('--seed', type=int, default=1); p.add_argument('--ckpt', default=''); p.add_argument('--limit', type=int, default=0)   # genz: 앞 N개만 (동작 확인용)
+p.add_argument('--accum', type=int, default=1)   # 11-30 G-1: 기울기 누적 (실제 묶음 = bs × accum, 5090 32 GB에서 bs 4 × 2)
+p.add_argument('--hold', type=float, default=0.0)   # 11-30 G-1: 학습 물체 중 이 비율(물체 단위, 모든 피험자 같은 물체)을 검증 손실용으로 뺌
+p.add_argument('--val_every', type=int, default=250); p.add_argument('--grad_ckpt', type=int, default=0)   # 11-30 G-1: 블록 gradient checkpointing
 p.add_argument('--trellis_repo', default='/home/oem/jhj/meshgen_tools/repo/third_party/TRELLIS')
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True)
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers'); os.environ.setdefault('SPARSE_ATTN_BACKEND', 'xformers')
@@ -54,6 +57,13 @@ if a.mode == 'encz':
         for u, zz in zip(ub, z): np.save(f'{a.out}/{u}.npy', zz.float().cpu().numpy()); n += 1
     print(f'ENCZ_DONE {n}개 새로 · 전체 {len(glob.glob(a.out + "/*.npy"))}', flush=True); sys.exit()
 
+if a.mode == 'iouz':   # 11-30 G-1: 정답 잠재 → 형상 VAE 디코더 > 0 → 점유가 정답 점유(같은 축 바꿈)와 맞는지 (V-4 0단계 0.99999)
+    dec = TM.from_pretrained(f'{CK}/ss_dec_conv3d_16l8_fp16').to(dev).eval(); U = sorted(os.path.basename(f)[:-4] for f in glob.glob(f'{a.out}/*.npy'))[: a.limit or 64]; I = []
+    for u in U:
+        g = torch.from_numpy(np.unpackbits(np.load(f'{a.tgt}/voxels/{u}.npy'))[: 64 ** 3].reshape(64, 64, 64).astype(np.float32)).to(dev)[None].permute(0, 1, 3, 2).flip(2)[0] > 0.5
+        with torch.no_grad(): o = dec(torch.from_numpy(np.load(f'{a.out}/{u}.npy'))[None].float().to(dev))[0, 0] > 0
+        I.append(float((g & o).sum() / max((g | o).sum(), 1)))
+    print(f'IOUZ_DONE {len(I)}개 평균 {np.mean(I):.5f} · 최소 {np.min(I):.5f}', flush=True); sys.exit()
 
 class VAdapter(nn.Module):   # 블록 출력 h에 tanh(g) · Attn(LN(h), V) 더함, g = 0이면 원래 블록과 같음
     def __init__(s, d=1024, dv=DV, heads=16):
@@ -95,14 +105,36 @@ if a.mode == 'train':
     D = [d for d in a.data.split(',') if d]
     items = [(d, os.path.basename(f)[:-4]) for d in D for f in sorted(glob.glob(f'{d}/tokens/*.npy')) if os.path.exists(f'{a.z}/{os.path.basename(f)}')]
     if tokv: items = [(d, u) for d, u in items if os.path.exists(f'{d}/var/{u}.npy')]
+    VAL = []
+    if a.hold > 0:   # G-1: 물체 단위로 뺌 (seed 0, 정렬한 uid 목록에서) → 같은 물체는 어느 피험자로도 학습 안 함
+        uu = sorted({u for _, u in items}); hu = set(np.random.default_rng(0).permutation(uu)[: int(round(len(uu) * a.hold))].tolist())
+        VAL = [(d, u) for d, u in items if u in hu]; items = [(d, u) for d, u in items if u not in hu]
+        json.dump(sorted(hu), open(f'{a.out}/val_uids.json', 'w'))
     m = build(tokv); m.train()
+    if a.grad_ckpt:
+        import torch.utils.checkpoint as _ck
+        for b in m.fm.blocks:
+            _f = b.forward; b.forward = (lambda f: (lambda *x, **k: _ck.checkpoint(f, *x, use_reentrant=False, **k)))(_f)
+    g0 = torch.Generator().manual_seed(123); VT = [(torch.sigmoid(torch.randn(1, generator=g0) + 1.0), torch.randn(1, 8, 16, 16, 16, generator=g0)) for _ in VAL[:200]]
+    def val_loss():   # 검증 물체 최대 200쌍 · 고정 t · 고정 노이즈 · 잡음 · 조건 버림 없음
+        if not VAL: return float('nan')
+        m.eval(); L = []
+        with torch.no_grad():
+            for (d, u), (t, e) in zip(VAL[:200], VT):
+                c = load_cond(d, u, tokv)[None].to(dev); x0 = torch.from_numpy(np.load(f'{a.z}/{u}.npy'))[None].float().to(dev); t = t.to(dev); e = e.to(dev); tt = t.view(-1, 1, 1, 1, 1)
+                with torch.autocast('cuda', dtype=torch.bfloat16): pr = m((1 - tt) * x0 + (1e-5 + (1 - 1e-5) * tt) * e, t * 1000, c)
+                L.append(F.mse_loss(pr.float(), (1 - 1e-5) * e - x0).item())
+        m.train(); return float(np.mean(L))
     new = [q for n_, q in m.named_parameters() if q.requires_grad and '.ad.' in n_]; old = [q for n_, q in m.named_parameters() if q.requires_grad and '.ad.' not in n_]
     groups = [{'params': old, 'lr': a.lr}] + ([{'params': new, 'lr': a.lr_new}] if new else [])
     opt = torch.optim.AdamW(groups, weight_decay=0.0); params = old + new
-    print(f'[train] cond {a.cond} | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} · step {a.steps} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}', flush=True)
-    SAVE = {int(x) for x in a.save.split(',') if x}; log = open(f'{a.out}/train_log.csv', 'a'); log.write('step,loss,gate_mean_abs,sec_per_step\n')
+    print(f'[train] cond {a.cond} | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}', flush=True)
+    SAVE = {int(x) for x in a.save.split(',') if x}; log = open(f'{a.out}/train_log.csv', 'a'); log.write('step,loss,gate_mean_abs,sec_per_step,val_loss,max_mem_gb\n')
+    v0 = val_loss(); print(f'[val] step 0 {v0:.4f}', flush=True); log.write(f'0,,,,{v0:.5f},\n')
     perm, pi, t0, run = np.random.permutation(len(items)), 0, time.time(), []
     for step in range(1, a.steps + 1):
+      opt.zero_grad(set_to_none=True)
+      for _acc in range(a.accum):
         if pi + a.bs > len(perm): perm, pi = np.random.permutation(len(items)), 0
         bt = [items[k] for k in perm[pi:pi + a.bs]]; pi += a.bs
         c = torch.stack([load_cond(d, u, tokv) for d, u in bt]).to(dev); x0 = torch.stack([torch.from_numpy(np.load(f'{a.z}/{u}.npy')) for d, u in bt]).float().to(dev)
@@ -112,11 +144,14 @@ if a.mode == 'train':
         xt = (1 - tt) * x0 + (1e-5 + (1 - 1e-5) * tt) * e
         with torch.autocast('cuda', dtype=torch.bfloat16): pr = m(xt, t * 1000, c)
         loss = F.mse_loss(pr.float(), (1 - 1e-5) * e - x0)
-        opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); run.append(loss.item())
+        (loss / a.accum).backward(); run.append(loss.item())
+      torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
+      if True:
         if step % 50 == 0 or step == a.steps:
             sp = (time.time() - t0) / step; gm = float(np.mean([abs(float(b.ad.g)) for b in m.fm.blocks])) if tokv else 0.0
-            log.write(f'{step},{np.mean(run):.5f},{gm:.5f},{sp:.3f}\n'); log.flush()
-            print(f'[train {a.cond}] step {step}/{a.steps} loss {np.mean(run):.4f} |g| {gm:.4f} {sp:.2f}s/step 끝 {kst(t0 + sp * a.steps)} KST', flush=True); run = []
+            vl = val_loss() if (VAL and (step % a.val_every == 0 or step == a.steps)) else float('nan'); mm = torch.cuda.max_memory_allocated() / 2 ** 30
+            log.write(f'{step},{np.mean(run):.5f},{gm:.5f},{sp:.3f},{vl:.5f},{mm:.1f}\n'); log.flush()
+            print(f'[train {a.cond}] step {step}/{a.steps} loss {np.mean(run):.4f} val {vl:.4f} |g| {gm:.4f} {sp:.2f}s/step 메모리 {mm:.1f} GB 끝 {kst(t0 + sp * a.steps)} KST', flush=True); run = []
         if step in SAVE:
             torch.save({n_: q.detach().cpu() for n_, q in m.named_parameters() if q.requires_grad}, f'{a.out}/ft_{step}.pt'); print('저장', f'{a.out}/ft_{step}.pt', flush=True)
     print('TRAIN_DONE', flush=True); sys.exit()
