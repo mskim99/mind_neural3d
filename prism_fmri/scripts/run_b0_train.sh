@@ -3,7 +3,7 @@
 #  STEPS · LR · BS 바꿀 수 있음 (기본 3000 · 1e-4 · 4, 검증 10 %)
 source "$(dirname "$0")/common.sh" || exit 1
 B=$W/prism_b0; EO=${EO:-$B/enc}; mkdir -p $B/train
-until [ -f $W/prism_f3/FIX_DONE ] || [ "${NO_F3WAIT:-0}" = 1 ]; do sleep 60; done   # 15:4x: F-3 다시 하기(fix_f3.sh)가 먼저 (GPU 0 메모리)
+until [ -f $W/prism_f3/FIX2_DONE ] || [ "${NO_F3WAIT:-0}" = 1 ]; do sleep 60; done   # 15:4x: F-3 다시 하기(fix_f3.sh)가 먼저 (GPU 0 메모리)
 wait_gpu_free b0_train
 until [ "$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)" -ge ${FREE_MB:-12000} ]; do sleep 30; done
 echo "=== 학습 시작 $(date +%H:%M:%S) · 외형 정답 $(ls $EO/latents | wc -l)개 ($EO)"
