@@ -23,6 +23,12 @@ cnt() { ls $1/*/*.glb 2>/dev/null | wc -l; }
 B_() { echo $W/prism_branch/subs/fullausvp/sub-000$1_keep; }; Y_() { echo $W/prism_yaw/br_fullausvp_s$1; }
 for j in $JOBS; do k=${j%%:*}; for f in $(B_ $k)/prompt_text.json $(Y_ $k)/yawsel.json; do [ -f $f ] || { echo "없음 $f"; exit 1; }; done; done
 for f in $PR/v18_steer.py $PR/v18b_steer.py $PR/data/v18/targets.json $PR/data/v18/cands.json $PR/data/v18b/pairs.json $DR/annotations/core_test_list.txt; do [ -f $f ] || { echo "없음 $f"; exit 1; }; done
+# WAIT_LANES=N (11-30): 돌고 있는 갈래(로그에 "V-18 시작"이 있고 V18_LANE_DONE이 없는 v18_L*.log, 자기 것 빼고)가 N개 밑이 될 때까지 기다렸다 시작 — 빈 자리가 나면 바로 붙이기
+if [ -n "${WAIT_LANES:-}" ]; then
+  running() { for f in $W/logs/v18_L*.log; do [ "$f" = "$W/logs/v18_L$LANE.log" ] && continue; grep -aq "V-18 시작" $f && ! grep -aq V18_LANE_DONE $f && echo $f; done | wc -l; }
+  echo "=== 빈 자리 기다림 (갈래 $LANE, 돌고 있는 갈래 $(running)개, $WAIT_LANES개 밑이면 시작) $(date +%H:%M:%S)"
+  while [ $(running) -ge $WAIT_LANES ]; do sleep 60; done
+fi
 echo "=== V-18 시작 $(date +%H:%M:%S) | 갈래 $LANE | 할 것 $JOBS | USE $USE | 코드 $(cd $PR/.. && git log -1 --format=%h) | 디스크 $(df -h $W | tail -1 | awk '{print $4" 남음 ("$5")"}')"
 one() {   # one <k> <세트>
   local k=$1 n=$2 s=s0$1 O=$H/s0$1; local TOK=$(B_ $k)/tokens P0=$(B_ $k)/prompt_text.json SEL=$(Y_ $k)/yawsel.json; mkdir -p $O/$n $O/diag $O/react
