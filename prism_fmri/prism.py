@@ -88,6 +88,14 @@ class GradReverse(torch.autograd.Function):
         return -ctx.lam * g, None
 
 
+class ResFFN(nn.Module):
+    """11-30 S-1: 벡터용 잔차 블록 x ← x + FFN(LayerNorm(x)), FFN = Linear(d → h) · GELU · Linear(h → d), 마지막 Linear 0 초기화 (시작은 블록이 없는 것과 같음)."""
+    def __init__(self, d=1024, h=2048):
+        super().__init__(); self.ln = nn.LayerNorm(d); self.fc1 = nn.Linear(d, h); self.fc2 = nn.Linear(h, d)
+        nn.init.zeros_(self.fc2.weight); nn.init.zeros_(self.fc2.bias)
+    def forward(self, x): return x + self.fc2(F.gelu(self.fc1(self.ln(x))))
+
+
 class AppHead(nn.Module):
     """11-28 F-1 Statistic Regressor (V-10 Appearance Head를 모델 안에): Mixed Features 프레임 평균 [B, 257, d] → 질감 통계 PCA 주성분 2개.
     Linear Readout(토큰마다 Linear(d → r) → 펴서 Linear → 2, 비선형 없음) + Residual Refiner(토큰 평균 → MLP×3 → LayerNorm → Linear → 2). 두 출력층 0 초기화.
@@ -231,7 +239,7 @@ class Prism(nn.Module):
     """encoder: 피험자별 fMRI ViT 리스트 (n_subjects개, 고정). ViT · Semantic · Variational은 피험자마다 따로 (각자 자기 피험자 데이터로만 학습).
     공유: Temporal Stem · SV Encoder · Perceptive(Subject Projector · 피험자 분류 · FiLM) · Transformer Decoder."""
     def __init__(self, encoder, n_classes, n_subjects, d=1024, splits=(384, 384, 256), dc=768, n_query=1374, dec_layers=2, n_frames=10,
-                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, app_in='all', sem_pool='attn'):
+                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, app_in='all', sem_pool='attn', sem_block=0):
         super().__init__()
         assert mem in ('cat', 'branch'); self.mem = mem; self.v_center = bool(v_center) and mem == 'branch'   # 11-13 새 구조 (맨 위 설명)
         assert mem == 'cat' or sem_clip == 'front', 'mem branch는 sem_clip front에서만'
@@ -279,6 +287,7 @@ class Prism(nn.Module):
             else: assert not region_w, 'sem_pool mean은 region_w 없이만'
             self.sem_clip_proj = nn.ModuleList([nn.Sequential(nn.LayerNorm(ds), nn.Linear(ds, 1024), nn.GELU(), nn.Linear(1024, 1024)) for _ in range(Ks)])
             self.sem_tok = nn.ModuleList([nn.Sequential(nn.LayerNorm(1024), nn.Linear(1024, dc)) for _ in range(Ks)])
+            if sem_block: self.sem_blk = nn.ModuleList([nn.Sequential(*[ResFFN(1024, 2048) for _ in range(int(sem_block))]) for _ in range(Ks)])   # 11-30 S-1: (+) 뒤 잔차 블록 × N → sem_tok(Res Encoder 자리). L_sem은 블록 앞 벡터 그대로
         elif sem_clip == 'front':                                           # CLIP Projection이 경로 안 (Down Stage 앞)
             self.sem_clip_proj = nn.ModuleList([nn.Sequential(nn.LayerNorm(ds), nn.Linear(ds, 1024), nn.GELU(), nn.Linear(1024, 1024)) for _ in range(Ks)])
             self.sem_enc = nn.ModuleList([SemanticEncoder(1024, sem_ch, sem_blocks, dc) for _ in range(Ks)])
@@ -493,7 +502,7 @@ class Prism(nn.Module):
             if hasattr(self, 'sem_vlin'): sv = sv + _route(self.sem_vlin, subj, _route(self.sem_vred, subj, tok[:, :, 1:].mean(1)).flatten(1))
             out['sem_clip'] = F.normalize(sv, dim=-1)
             if hasattr(self, 'sem_img'): out['sem_img'] = _route(self.sem_img, subj, sv)
-            sem_feat = _route(self.sem_tok, subj, sv)[:, None]                       # Semantic Features [B, 1, dc]
+            sem_feat = _route(self.sem_tok, subj, _route(self.sem_blk, subj, sv) if hasattr(self, 'sem_blk') else sv)[:, None]   # Semantic Features [B, 1, dc] (S-1: 블록 × N 뒤)
             out['sem_vec'] = sem_feat[:, 0]
             if self.sem_loc:                                                         # 11-15 A: + 위치 토큰 g×g개 → [B, 1 + g², dc] (디코더 Semantic cross-attention이 위치마다 다른 곳을 볼 수 있게)
                 g = self.sem_loc; k = 16 // g; lt = _route(self.sem_loc_proj, subj, tok[:, :, 1:].mean(1))   # [B, 256, dc]
@@ -631,7 +640,7 @@ def build_from_ckpt(ck, repo):
                   calib=bool(int(args.get('calib', 0) or 0)), shared_sv=bool(int(args.get('shared_sv', 0) or 0)),
                   calib_bound=float(args.get('calib_bound', 0) or 0), calib_renorm=bool(int(args.get('calib_renorm', 0) or 0)), oracle_sil=bool(args.get('oracle_sil', '') or ''), sil_tmpl=bool(args.get('sil_tmpl', '') or ''), lin_norm=bool(int(args.get('lin_norm', 0) or 0)), csr_drop=args.get('csr_drop', '') or '', no_frame_emb=bool(int(args.get('no_frame_emb', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
-                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn')
+                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0))
     check_load(model, ck['model'])
     return model
 
