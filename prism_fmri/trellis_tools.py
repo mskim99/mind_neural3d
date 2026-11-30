@@ -39,6 +39,7 @@ p.add_argument('--text_model', default='microsoft/TRELLIS-text-base')
 p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D식 속도 차이 조향, --slat_text와 같이): {이름: {"plus": 문장, "minus": 문장, "alpha": α}}
 p.add_argument('--film', default='')   # 11-30 B-0: FiLM 주입 체크포인트(b0/b0_train.py best.pt), --slat_text와 같이. 텍스트판 SLat flow 블록마다 h(1 + γ) + β
 p.add_argument('--film_z', default='')   # 11-30 B-0: {이름: [PC1, PC2]} json (없는 이름은 주입 없음)
+p.add_argument('--ss_ft', default='')   # 12-01 G-1b: 형상 flow(sparse_structure_flow_model)에 미세조정 가중치(v4_train.py ft_*.pt, cross-attention + norm2) 덮어씀. 기본 = 원래 가중치
 #   외형 단계 스텝마다 v = v_CFG(기준 문장) + α · [v(plus) − v(minus)] (차이에는 CFG 배율을 곱하지 않음, 모든 스텝). α = 0이거나 이름이 없으면 기준 그대로
 p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러 조향 세트 생성 {태그: {이름: 조향}} → <out>/<태그>/<이름>/<이름>.glb (--slat_text와 같이, --slat_steer 대신)
 #   조향 항목은 {"plus", "minus", "alpha"} 하나 또는 {"branches": [{"plus", "minus", "alpha"}, …]} (V-18 여러 갈래: v = v_CFG + Σ_k α_k · [v(plus_k) − v(minus_k)])
@@ -93,6 +94,16 @@ if not a.model:
     a.model = os.path.dirname(snaps[-1]) if snaps else 'microsoft/TRELLIS-image-large'
 print('model', a.model, flush=True)
 pipe = TrellisImageTo3DPipeline.from_pretrained(a.model); pipe.cuda()
+if a.ss_ft:   # G-1b: 키 'fm.blocks.N....'(v4_train Flow 래퍼) → 'blocks.N....', 원래 dtype으로
+    _fm = pipe.models['sparse_structure_flow_model']; _sd = _fm.state_dict(); _ft = torch.load(a.ss_ft, map_location='cpu'); _hit = {}
+    for _k, _v in _ft.items():
+        _kk = _k[3:] if _k.startswith('fm.') else _k
+        assert _kk in _sd and _sd[_kk].shape == _v.shape, f'형상 flow에 없는 키 / 모양 다름: {_k}'
+        _hit[_kk] = _v.to(_sd[_kk].dtype)
+    assert _hit, '미세조정 키가 하나도 안 맞음'
+    _d0 = sum(float((_sd[k].float().cpu() - v.float()).abs().mean()) for k, v in _hit.items()) / len(_hit)
+    _fm.load_state_dict(_hit, strict=False)
+    print('형상 flow 미세조정', a.ss_ft, '| 바꾼 키', len(_hit), '/', len(_sd), '| 예:', sorted(_hit)[:2], '| 원래와 평균 차', round(_d0, 6), flush=True)
 for f in ('preprocess_image', 'get_cond', 'sample_sparse_structure', 'sample_slat', 'decode_slat'):
     assert hasattr(pipe, f), f'TRELLIS API에 {f} 없음'
 print('기본 sampler', pipe.sparse_structure_sampler_params, pipe.slat_sampler_params, type(pipe.slat_sampler).__name__, flush=True)
