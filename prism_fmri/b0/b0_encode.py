@@ -18,6 +18,12 @@ a = p.parse_args()
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers'); os.environ.setdefault('SPARSE_ATTN_BACKEND', 'xformers')
 sys.path.insert(0, a.trellis_repo); sys.path.insert(0, os.path.join(a.trellis_repo, 'dataset_toolkits'))
 import torch, torch.nn.functional as F
+import xformers.ops as xops
+from xformers.ops import fmha
+_mea = xops.memory_efficient_attention
+def _mea_cutlass(q, k, v, attn_bias=None, p=0.0, scale=None, *, op=None, **kw):   # trellis_tools.py와 같음 (5090 sm_120: xformers flash 경로가 invalid argument)
+    return _mea(q, k, v, attn_bias, p, scale, op=op if op is not None else (fmha.cutlass.FwOp, fmha.cutlass.BwOp), **kw)
+xops.memory_efficient_attention = _mea_cutlass; fmha.memory_efficient_attention = _mea_cutlass
 torch.set_grad_enabled(False)
 import open3d as o3d, utils3d
 from PIL import Image

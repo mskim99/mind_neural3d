@@ -37,6 +37,8 @@ p.add_argument('--names', default='')   # gscheck: 이 목록의 이름만
 p.add_argument('--slat_text', default='')   # 외형 = 텍스트판, {이름: 문장} json
 p.add_argument('--text_model', default='microsoft/TRELLIS-text-base')
 p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D식 속도 차이 조향, --slat_text와 같이): {이름: {"plus": 문장, "minus": 문장, "alpha": α}}
+p.add_argument('--film', default='')   # 11-30 B-0: FiLM 주입 체크포인트(b0/b0_train.py best.pt), --slat_text와 같이. 텍스트판 SLat flow 블록마다 h(1 + γ) + β
+p.add_argument('--film_z', default='')   # 11-30 B-0: {이름: [PC1, PC2]} json (없는 이름은 주입 없음)
 #   외형 단계 스텝마다 v = v_CFG(기준 문장) + α · [v(plus) − v(minus)] (차이에는 CFG 배율을 곱하지 않음, 모든 스텝). α = 0이거나 이름이 없으면 기준 그대로
 p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러 조향 세트 생성 {태그: {이름: 조향}} → <out>/<태그>/<이름>/<이름>.glb (--slat_text와 같이, --slat_steer 대신)
 #   조향 항목은 {"plus", "minus", "alpha"} 하나 또는 {"branches": [{"plus", "minus", "alpha"}, …]} (V-18 여러 갈래: v = v_CFG + Σ_k α_k · [v(plus_k) − v(minus_k)])
@@ -105,6 +107,15 @@ if a.slat_text:
     print('텍스트판', a.text_model, '| SLat 정규화 같음', same, '| 디코더 같음', dec, '| sampler', TP.slat_sampler_params, '| 문장', len(PROMPT), flush=True)
     assert all(same.values()) and dec and all(dec.values()), '텍스트판과 이미지판의 SLat 공간이 다름 → 외형만 바꿔 끼울 수 없음'
 if a.slat_t0 < 1: assert a.slat_pred and hasattr(pipe.slat_sampler, 'sample_once') and hasattr(pipe.slat_sampler, 'sigma_min'), 'SDEdit은 --slat_pred와 FlowEuler sampler 필요'
+FILM = None; FZ = {}
+if a.film:
+    assert TP is not None, '--film은 --slat_text와 같이'
+    import json as _jf
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'b0')); from b0_film import FiLM
+    _ck = torch.load(a.film, map_location='cpu'); FILM = FiLM(_ck['nb'], _ck['ch']).cuda(); FILM.load_state_dict(_ck['state']); FILM.attach(TP.models['slat_flow_model'])
+    FZ = _jf.load(open(a.film_z, encoding='utf-8')); print('주입', a.film, '| step', _ck['step'], '| z', len(FZ), flush=True)
+def set_film(name):
+    if FILM is not None: FILM.z = torch.tensor([FZ[name]], dtype=torch.float32, device='cuda') if name in FZ else None
 STEER = {}; CUR = {'name': None}
 RUNS = None
 if a.slat_steer or a.steer_runs:
@@ -307,7 +318,7 @@ else:
         else:
             (cond, cond2), z = load_conds(name), None
         if cond2 is None: print('외형 토큰 없음', name, flush=True); continue
-        set_steer(name)
+        set_steer(name); set_film(name)
         torch.manual_seed(a.seed)
         if a.ss_z and a.ss_rng:   # TRELLIS sample_sparse_structure: torch.randn(n, C, R, R, R) (CPU) → .to(device)와 같은 소비
             _fm = pipe.models['sparse_structure_flow_model']; torch.randn(1, _fm.in_channels, _fm.resolution, _fm.resolution, _fm.resolution)
