@@ -22,5 +22,4 @@ fi
 for d in $(ls -d $H/s0*/*/ 2>/dev/null | grep -vE "/(diag|react|yawg)/$"); do s=$(basename $(dirname $d)); n=$(basename $d)
   row "  ${n}_$s" $(ls $d/glb/*/*/*.glb 2>/dev/null | wc -l) 104 $(ts "${n}_$s 생성 시작"); done
 echo "(혼자일 때 한 갈래 세트 약 4.7개/분 = 104개 22분 — 동시 실행에서 2.3개/분 밑이면 갈래를 2개로 줄임)"
-echo "--- GPU 1: $(nvidia-smi -i 1 --query-gpu=memory.used,utilization.gpu --format=csv,noheader) · GPU 1 프로세스(pid 메모리) $(nvidia-smi -i 1 --query-compute-apps=pid,used_memory --format=csv,noheader | tr '
-' ';') · 디스크 $(df -h $W | tail -1 | awk '{print $4" 남음 ("$5")"}')"
+echo "--- GPU 1: $(nvidia-smi -i 1 --query-gpu=memory.used,utilization.gpu --format=csv,noheader) · GPU 1 프로세스(pid 메모리) $(nvidia-smi -i 1 --query-compute-apps=pid,used_memory --format=csv,noheader | tr '\n' ';') · 디스크 $(df -h $W | tail -1 | awk '{print $4" 남음 ("$5")"}')"
