@@ -43,6 +43,7 @@ if __name__ == '__main__':   # a3_clip.py가 PAIRS30만 가져다 씀
     p.add_argument('--mode', choices=['sel', 'z'], required=True); p.add_argument('--base', required=True); p.add_argument('--names', default='')
     p.add_argument('--alphas', default='-2,-1,1,2'); p.add_argument('--z', default=''); p.add_argument('--pairs', default='1'); p.add_argument('--tag', default='')
     p.add_argument('--k', type=float, default=0.5); p.add_argument('--out', required=True); p.add_argument('--sel_pairs', default='1,2,3,4,5,6,7,8,9,10'); p.add_argument('--no_base', type=int, default=0)
+    p.add_argument('--cross', default='')   # sel 모드 엇갈린 조합 (12-02 총괄 03:01 6번): "22:8,22:10" = 쌍 22의 plus × 쌍 8의 minus → 태그 x22m8_a{α}
     a = p.parse_args()
     BASE = json.load(open(a.base, encoding='utf-8'))
     names = [l.strip() for l in open(a.names) if l.strip()] if a.names else list(BASE)
@@ -50,9 +51,13 @@ if __name__ == '__main__':   # a3_clip.py가 PAIRS30만 가져다 씀
     R = {}
     if a.mode == 'sel':
         if not a.no_base: R['base'] = {u: {'plus': BASE[u], 'minus': BASE[u], 'alpha': 0} for u in names}   # alpha 0 → 조향 없음 (set_steer가 건너뜀)
-        for k in [int(x) for x in a.sel_pairs.split(',')]:
+        for k in [int(x) for x in a.sel_pairs.split(',') if x]:
             for al in [float(x) for x in a.alphas.split(',')]:
                 R[f'p{k}_a{al:g}'.replace('-', 'm')] = {u: br(u, k, al) for u in names}
+        for pm in [x for x in a.cross.split(',') if x]:
+            kp, km = [int(y) for y in pm.split(':')]
+            for al in [float(x) for x in a.alphas.split(',')]:
+                R[f'x{kp}m{km}_a{al:g}'.replace('-', 'm')] = {u: {'plus': f'{BASE[u]} {PAIRS[kp][0]}', 'minus': f'{BASE[u]} {PAIRS[km][1]}', 'alpha': al, 'scale': 1.0} for u in names}
     else:
         Z = json.load(open(a.z, encoding='utf-8')); ks = [int(x) for x in a.pairs.split(',')]; M = len(ks)
         R[a.tag] = {}
