@@ -1,19 +1,11 @@
 #!/bin/bash
-# 11-19 학습 + 평가 + 자원을 한 화면에 (읽기만 함): run_branch.sh로 학습 → run_branch_subs.sh로 평가하는 체인용
-#  ① 학습: status_reg.sh 표 (진행 · 속도 · 남은 시간 · 종료 KST)  ② 평가: run마다 status_branch_subs.sh 표 (GLB · 방향 렌더 · 지표)
-#  ③ 자원: GPU별 사용률 · 메모리, CPU 부하, 우리 CPU 합, 다른 사람 GPU 프로세스  ④ 체인 로그 마지막 줄
-# 사용: RUNS="ausvp_csr_dropS ausvp_csr_noframeemb_dropR" SS="1 6" OUT=$W/prism_2s LP=prism_2s CHAIN=$W/logs/csr2_pro6000.log watch -n 1 bash status_all.sh
-W=/home/oem/jhj/MinD-3D++; D=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-: ${RUNS:?RUNS="이름 …"}; SS=${SS:-"1 6"}; OUT=${OUT:-$W/prism_2s}; LP=${LP:-prism_2s}
-echo "■ 학습"
-SET=branch OUT=$OUT LP=$LP RUNS="$RUNS" bash $D/status_reg.sh 2>/dev/null | sed -n '1,/^요약/p' | grep -v '^요약'
-echo; echo "■ 평가 (피험자 $SS)"
-first=1
-for n in $RUNS; do
-  NAME=$n SS="$SS" bash $D/status_branch_subs.sh 2>/dev/null | grep -v '^지금' | { if [ $first = 1 ]; then cat; else grep -v '^세트'; fi; }
-  first=0
+# 12-01 한 화면 진행 표: S-2 · S-3 · G-2 (각 status_*.sh에서 단계 · 진행 · 남은 시간 · 끝 시각 줄만), 마지막에 GPU 1 한 줄. 읽기만 함
+# 사용: watch -n 1 bash /home/oem/jhj/MinD-3D++/mind_neural3d/prism_fmri/scripts/status_all.sh
+SD=$(cd "$(dirname "$0")" && pwd); now=$(date +%s); echo "=== Pro6000 진행 · 지금 $(date -d "@$(( now + 32400 ))" +%H:%M) KST"
+for j in s2 s3 g2; do L=/home/oem/jhj/MinD-3D++/logs/$j.log; [ -f $L ] || continue
+  case $j in s2) n="S-2 패치 토큰 없음";; s3) n="S-3 구조도 그대로";; g2) n="G-2 형상 단계 미세조정";; esac
+  last=$(grep -aE "^=== |^CV\||Error|Traceback|멈춤|실패" $L | tail -1 | cut -c1-110)
+  echo "--- $n | 마지막: $last"
+  bash $SD/status_$j.sh 2>/dev/null | grep -aE "스텝/분|남은|끝남|평가 |^  s0[0-9]|AP · APAC|기다리는|학습 물체 토큰|미세조정 [AB]|묶음" | grep -v "^---" | cut -c1-150
 done
-echo; echo "■ 자원"
-bash $D/polite_watch.sh 2>/dev/null | grep -v '^$'
-[ -n "${CHAIN:-}" ] && [ -f "$CHAIN" ] && { echo; echo "■ 체인 로그 ($(basename $CHAIN))"; grep -avE '^\s*$' $CHAIN | tail -3 | cut -c1-150; }
-true
+echo "--- GPU 1: $(nvidia-smi -i 1 --query-gpu=memory.used,utilization.gpu --format=csv,noheader) · 디스크 $(df -h /home/oem/jhj/MinD-3D++ | tail -1 | awk '{print $4" 남음"}')"
