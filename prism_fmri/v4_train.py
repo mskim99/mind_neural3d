@@ -25,6 +25,8 @@ p.add_argument('--cond', default='tok', choices=['tok', 'tokv']); p.add_argument
 p.add_argument('--steps', type=int, default=4000); p.add_argument('--bs', type=int, default=8); p.add_argument('--lr', type=float, default=1e-5); p.add_argument('--lr_new', type=float, default=1e-4)
 p.add_argument('--save', default='2000,4000'); p.add_argument('--tok_noise', type=float, default=0.36); p.add_argument('--p_uncond', type=float, default=0.1)
 p.add_argument('--seed', type=int, default=1); p.add_argument('--ckpt', default=''); p.add_argument('--limit', type=int, default=0)   # genz: 앞 N개만 (동작 확인용)
+p.add_argument('--shuffle_in_cat', type=int, default=-1)   # 12-01 G-2 대조: ≥ 0이면 학습 쌍의 GT 형상 잠재를 같은 범주의 다른 물체 것으로 바꿈(이 값이 시드, 자기 자신 제외, 피험자와 무관하게 물체마다 같은 대체). 검증 손실은 진짜 짝. -1 = 지금 그대로
+p.add_argument('--ann', default='/home/oem/jhj/MinD-3D++/data/fMRI-Shape/annotations/core_train_list.txt')   # G-2: 범주(synset/uid) 목록
 p.add_argument('--accum', type=int, default=1)   # 11-30 G-1: 기울기 누적 (실제 묶음 = bs × accum, 5090 32 GB에서 bs 4 × 2)
 p.add_argument('--hold', type=float, default=0.0)   # 11-30 G-1: 학습 물체 중 이 비율(물체 단위, 모든 피험자 같은 물체)을 검증 손실용으로 뺌
 p.add_argument('--val_every', type=int, default=250); p.add_argument('--grad_ckpt', type=int, default=0)   # 11-30 G-1: 블록 gradient checkpointing
@@ -110,6 +112,16 @@ if a.mode == 'train':
         uu = sorted({u for _, u in items}); hu = set(np.random.default_rng(0).permutation(uu)[: int(round(len(uu) * a.hold))].tolist())
         VAL = [(d, u) for d, u in items if u in hu]; items = [(d, u) for d, u in items if u not in hu]
         json.dump(sorted(hu), open(f'{a.out}/val_uids.json', 'w'))
+    ZM = {}
+    if a.shuffle_in_cat >= 0:   # G-2 대조: 범주 안 derangement (섞은 뒤 한 칸 돌림 → 자기 자신 없음)
+        cat = {l.strip().split('/')[1]: l.strip().split('/')[0] for l in open(a.ann) if l.strip()}
+        rg = np.random.default_rng(a.shuffle_in_cat); byc = {}
+        for u in sorted({u for _, u in items} | {u for _, u in VAL}): byc.setdefault(cat[u], []).append(u)
+        for c_, us in byc.items():
+            if len(us) < 2: continue
+            q = [us[i] for i in rg.permutation(len(us))]; ZM.update({q[i]: q[(i + 1) % len(q)] for i in range(len(q))})
+        assert all(k != v for k, v in ZM.items()) and all(cat[k] == cat[v] for k, v in ZM.items())
+        json.dump(ZM, open(f'{a.out}/shuffle_map.json', 'w')); print(f'[shuffle] 범주 안 뒤섞기 seed {a.shuffle_in_cat} · 물체 {len(ZM)} · 범주 {len(byc)} (학습 쌍만, 검증은 진짜 짝)', flush=True)
     m = build(tokv); m.train()
     if a.grad_ckpt:
         import torch.utils.checkpoint as _ck
@@ -137,7 +149,7 @@ if a.mode == 'train':
       for _acc in range(a.accum):
         if pi + a.bs > len(perm): perm, pi = np.random.permutation(len(items)), 0
         bt = [items[k] for k in perm[pi:pi + a.bs]]; pi += a.bs
-        c = torch.stack([load_cond(d, u, tokv) for d, u in bt]).to(dev); x0 = torch.stack([torch.from_numpy(np.load(f'{a.z}/{u}.npy')) for d, u in bt]).float().to(dev)
+        c = torch.stack([load_cond(d, u, tokv) for d, u in bt]).to(dev); x0 = torch.stack([torch.from_numpy(np.load(f'{a.z}/{ZM.get(u, u)}.npy')) for d, u in bt]).float().to(dev)
         tk = c[:, :NT]; c[:, :NT] = tk + torch.randn_like(tk) * (a.tok_noise * tk.norm(dim=-1, keepdim=True) / 32.0)
         drop = torch.rand(len(bt), device=dev) < a.p_uncond; c[drop] = 0
         t = torch.sigmoid(torch.randn(len(bt), device=dev) + 1.0); e = torch.randn_like(x0); tt = t.view(-1, 1, 1, 1, 1)
