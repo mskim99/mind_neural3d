@@ -10,7 +10,7 @@ if pgrep -f "run_e1" > /dev/null; then n=$(ls $E/tex/*.json 2>/dev/null | wc -l)
 # G-1d: 생성 4세트 (AP 104 × 2 · APAC 220 × 2 = 648) → 뒤처리
 if pgrep -f "run_g1d.sh|until grep -q E1_MPP_DONE" > /dev/null; then n=0; for X in AP APAC; do for c in fixed ft; do n=$(( n + $(ls $W/prism_g1d/$X/$c/glb/*/*.glb 2>/dev/null | wc -l) )); done; done
   if grep -q "=== 뒤처리" $W/logs/g1d.log 2>/dev/null; then echo "G-1d  생성 끝 · 뒤처리 중: $(grep -aE 'CV\|' $W/logs/g1d.log | wc -l)/4 세트 평가 끝 (끝 01:00 추정)"
-  elif pgrep -f "run_g1d.sh" > /dev/null; then t0=$(stat -c %Y $W/logs/g1d.log); echo "G-1d  생성 $n/648 (이번 실행 시작 $(date -d @$t0 +%H:%M)) · 1세트(104)당 약 25분"
+  elif pgrep -f "^bash mind_neural3d/prism_fmri/scripts/run_g1d.sh" > /dev/null; then t0=$(stat -c %Y $W/logs/g1d.log); echo "G-1d  생성 $n/648 (이번 실행 시작 $(date -d @$t0 +%H:%M)) · 1세트(104)당 약 25분"
   else echo "G-1d  E-1 끝나기를 기다림 (생성 $n/648 남아 있음)"; fi; fi
 # G-1c: 생성 4세트 × 104 = 416 → 뒤처리
 if pgrep -f "run_g1c.sh" > /dev/null; then n=0; for c in mix05 s2000; do for s in 01 06; do n=$(( n + $(ls $W/prism_g1c/$c/s$s/glb/*/*.glb 2>/dev/null | wc -l) )); done; done
