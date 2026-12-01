@@ -1,0 +1,130 @@
+{
+ "cd80cc92cf732e8d8a17805dbfb751e2": {
+  "part_prompts": [
+   "a gray lamp",
+   "a gray lamp",
+   "a gray lamp",
+   "a purple lamp"
+  ]
+ },
+ "78a11c0b8e964c9b41657e31b569b105": {
+  "part_prompts": [
+   "a purple lamp",
+   "a purple lamp",
+   "a purple lamp",
+   "a gray lamp"
+  ]
+ },
+ "68b4a03cd8d49553e98e65cfc071e8a0": {
+  "part_prompts": [
+   "a brown car",
+   "a gray car",
+   "a brown car",
+   "a gray car"
+  ]
+ },
+ "2f0ca88dc76e39a7ff1370452e3a0154": {
+  "part_prompts": [
+   "a green car",
+   "a gray car",
+   "a gray car",
+   "a black car"
+  ]
+ },
+ "5695a98b66b2b9a9c81ddeca50aa3117": {
+  "part_prompts": [
+   "a red car",
+   "a brown car",
+   "a red car",
+   "a brown car"
+  ]
+ },
+ "7f4dbefeaeda54628ccbb4eb8965b05": {
+  "part_prompts": [
+   "a blue car",
+   "a black car",
+   "a blue car",
+   "a purple car"
+  ]
+ },
+ "aebd98c5d7e8150b709ce7955adef61b": {
+  "part_prompts": [
+   "a gray car",
+   "a black car",
+   "a gray car",
+   "a gray car"
+  ]
+ },
+ "421da608bba18bf2688fc2fc0a14edd5": {
+  "part_prompts": [
+   "a black rifle",
+   "a black rifle",
+   "a black rifle",
+   "a gray rifle"
+  ]
+ },
+ "99efa2111f3be22d5fcb05674109534a": {
+  "part_prompts": [
+   "a gray car",
+   "a gray car",
+   "a gray car",
+   "a black car"
+  ]
+ },
+ "5ebad73554fd866830bcd442adebae0f": {
+  "part_prompts": [
+   "a brown monitor",
+   "a brown monitor",
+   "a black monitor",
+   "a brown monitor"
+  ]
+ },
+ "4dc9f86110ea40aaa570c6c691c987a8": {
+  "part_prompts": [
+   "a gray telephone",
+   "a gray telephone",
+   "a gray telephone",
+   "a purple telephone"
+  ]
+ },
+ "b526dccbbe8417bd6cf45f1c1a3d29af": {
+  "part_prompts": [
+   "a purple lamp",
+   "a gray lamp",
+   "a gray lamp",
+   "a purple lamp"
+  ]
+ },
+ "e5524ebe2d9f1e8c47caa6b5f3c46e10": {
+  "part_prompts": [
+   "a blue lamp",
+   "a blue lamp",
+   "a blue lamp",
+   "a black lamp"
+  ]
+ },
+ "3ff4401d898b488a601104cd2d998272": {
+  "part_prompts": [
+   "a purple table",
+   "a purple table",
+   "a gray table",
+   "a black table"
+  ]
+ },
+ "5bd08666f29e946c988a5637d6d8f36a": {
+  "part_prompts": [
+   "a blue bench",
+   "a gray bench",
+   "a gray bench",
+   "a gray bench"
+  ]
+ },
+ "52e60434725b8bf8f0975d5dbdd766e": {
+  "part_prompts": [
+   "a purple telephone",
+   "a purple telephone",
+   "a black telephone",
+   "a black telephone"
+  ]
+ }
+}
