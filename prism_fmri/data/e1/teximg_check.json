@@ -1,0 +1,85 @@
+{
+ "n": 104,
+ "n_teximg": 66,
+ "whole_purple": {
+  "n": 28,
+  "with_teximg": 27,
+  "without_teximg": 1
+ },
+ "not_purple": {
+  "n": 76,
+  "with_teximg": 39
+ },
+ "objects_any_bin_purple": {
+  "n": 34,
+  "with_teximg": 33
+ },
+ "p_teximg_given_purple": 0.964,
+ "p_teximg_given_not_purple": 0.513,
+ "agree_teximg": {
+  "n": 66,
+  "hf_whole_r_ccen": 0.163,
+  "hf4_within_obj_r": 0.435,
+  "word_whole_agree": 0.273,
+  "word4_agree": 0.254,
+  "stim_words": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   27,
+   3,
+   0,
+   6,
+   30,
+   0
+  ],
+  "gtr_words": [
+   0,
+   0,
+   0,
+   2,
+   0,
+   1,
+   0,
+   6,
+   2,
+   34,
+   21
+  ]
+ },
+ "agree_no_teximg": {
+  "n": 38,
+  "hf_whole_r_ccen": 0.111,
+  "hf4_within_obj_r": 0.495,
+  "word_whole_agree": 0.263,
+  "word4_agree": 0.316,
+  "stim_words": [
+   0,
+   0,
+   0,
+   1,
+   1,
+   1,
+   0,
+   7,
+   7,
+   21,
+   0
+  ],
+  "gtr_words": [
+   2,
+   0,
+   0,
+   1,
+   2,
+   0,
+   0,
+   1,
+   0,
+   18,
+   14
+  ]
+ }
+}
