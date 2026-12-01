@@ -156,15 +156,24 @@ def set_steer(name):
     if not STEER: return
     st = STEER.get(name); _smp.__dict__.pop('_inference_model', None)
     if not st: return
-    br = [b for b in (st['branches'] if 'branches' in st else [st]) if float(b['alpha']) != 0]   # V-18: 갈래 여러 개 (하나면 종전과 같은 계산)
-    if not br: return
+    br = [b for b in (st['branches'] if 'branches' in st else [st]) if 'plus' in b or 'img_plus' in b]
+    br = [b for b in br if float(b.get('alpha', 0)) != 0 or b.get('part_alpha')]   # V-18: 갈래 여러 개 (하나면 종전과 같은 계산) / A-1: part_alpha 있으면 alpha 없어도 됨
+    PP = [TP.encode_text([x]) for x in st.get('part_prompts', [])]   # A-1 ⓓ: 부위마다 기본 문장 (위 칸부터), 속도를 부위 마스크로 섞음
+    if not br and not PP: return
     BR = [(('img', [img_cond(*x) for x in b['img_plus']], [img_cond(*x) for x in b['img_minus']]) if 'img_plus' in b else ('txt', TP.encode_text([b['plus']]), TP.encode_text([b['minus']])),
-           float(b['alpha']) * float(b.get('scale', 1.0))) for b in br]
+           float(b.get('alpha', 1.0)) * float(b.get('scale', 1.0)), b.get('part_alpha')) for b in br]
     FMI = pipe.models['slat_flow_model']
+    def part_idx(x_t, P):   # A-1: SLat 복셀을 높이(좌표 z = 위, TRELLIS to_glb가 z-up → y-up)로 P칸, 0 = 맨 위 칸 (a1_targets.py 칸 순서와 같음). 경계는 딱 자름
+        z = x_t.coords[:, 3].float(); lo, hi = z.min(), z.max() + 1
+        return (P - 1) - ((z - lo) / (hi - lo) * P).long().clamp(0, P - 1)
     def inf(model, x_t, t, cond, **kw):
-        v = _base_inf(_smp, model, x_t, t, cond, **kw)
+        if PP:
+            bi = part_idx(x_t, len(PP)); vs = [_base_inf(_smp, model, x_t, t, c_p, **kw) for c_p in PP]
+            v = vs[0].replace(sum(vs[q].feats * (bi == q).to(vs[q].feats.dtype)[:, None] for q in range(len(PP))))
+        else:
+            v = _base_inf(_smp, model, x_t, t, cond, **kw)
         kw2 = {k: x for k, x in kw.items() if k not in ('neg_cond', 'cfg_strength', 'cfg_interval')}
-        for j, ((kind, cp, cm), al) in enumerate(BR):
+        for j, ((kind, cp, cm), al, pa) in enumerate(BR):
             if kind == 'txt': d = _FES._inference_model(_smp, model, x_t, t, cp, **kw2) - _FES._inference_model(_smp, model, x_t, t, cm, **kw2)
             else:   # SparseTensor는 0 + 와 나누기를 피함 (기존 코드가 쓰는 − · × 만)
                 d = None
@@ -173,7 +182,11 @@ def set_steer(name):
                 d = d * (1.0 / len(cp))
             if NLOG is not None:
                 NLOG.write(json.dumps({'tag': CUR.get('tag'), 'name': name, 'br': j, 'kind': kind, 't': round(float(t), 4), 'd': float(d.feats.float().norm()), 'v': float(v.feats.float().norm())}) + chr(10)); NLOG.flush()
-            v = v + d * al
+            if pa:   # A-1 ⓒ: 부위마다 α (위 칸부터) — v = v₀ + Σ_p M(p) α_p (v⁺ − v⁻)
+                w = torch.tensor(pa, dtype=d.feats.dtype, device=d.feats.device)[part_idx(x_t, len(pa))]
+                v = v.replace(v.feats + d.feats * (w * al)[:, None])
+            else:
+                v = v + d * al
         return v
     _smp._inference_model = inf
 
