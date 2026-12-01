@@ -74,7 +74,7 @@ def work(k):
             for v in a.views.split(','):
                 pth = os.path.join(a.img_root, k, f'{v}.png')
                 if not os.path.exists(pth): continue
-                im = cv2.imread(pth, cv2.IMREAD_UNCHANGED)
+                im = cv2.imdecode(np.fromfile(pth, np.uint8), cv2.IMREAD_UNCHANGED)   # 한글 경로 (Windows cv2.imread 안 됨)
                 if im.shape[2] == 4: al = im[..., 3:4].astype(np.float32) / 255; im = (im[..., :3] * al + 255 * (1 - al)).astype(np.uint8)
                 fs.append(frame_feat(im, cv2))
             need = 1
