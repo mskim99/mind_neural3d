@@ -7,7 +7,7 @@
 # 사용: nohup bash run_a1_gen.sh > $W/logs/a1_gen.log 2>&1 < /dev/null & disown   (진행: watch -n 1 bash status_a1.sh)
 SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh || exit 1
 SN=${SUBN:-01}; A=$W/prism_a1; J=$A/json_s$SN; C=$W/prism_full/eval_ausvp_app_v384; TOK=$C/infer/s$SN/sub-00${SN}_keep/tokens; P0=$C/text/s$SN/prompt.json; SEL=$W/prism_yaw/f3_s$SN/yawsel.json
-PY=$W/venv/bin/python; TM=microsoft/TRELLIS-text-base; SETS=${SETS:-b_scalar c_part e_wholecol d_partcol}
+PY=$W/venv/bin/python; TM=microsoft/TRELLIS-text-base; SETS=${SETS:-b_scalar c_part e_wholecol}   # 14:22 총괄 · 사용자 14:20: ⓓ는 Pro6000 소수 확인으로 (5090 안 함)
 F=/home/oem/jhj/fair_eval; V=$F/fair_eval; export FE_PY=$F/venv/bin/python FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender TORCH_HOME=$F/torch_home
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python "$@"); }
 for f in $TOK $P0 $SEL $J/b_scalar.json; do [ -e $f ] || { echo "없음 $f — 멈춤"; exit 1; }; done
@@ -20,7 +20,7 @@ post() {   # $1 = 세트: 방향 보정 → 진단 렌더 → 부위 측정
   (cd $MG && source $MG/mg_guard.sh >/dev/null && python $PR/v8_diag_render.py --glb $g/yawg --out $A/diag_s$SN/$s) 2>&1 | grep -E "DONE|Error"
   [ -f $A/meas_s$SN/$s.npz ] || $PY -I $PR/a1_targets.py --mode img --img_root $A/diag_s$SN/$s --views 0,1,2,3,4,5 --out $A/meas_s$SN/$s.npz --workers 6 | grep -aE "DONE|FAIL" | tail -2
   echo "MEAS|$s|$(date +%H:%M:%S)"; }
-evals() { for s in c_part e_wholecol d_partcol; do g=$A/gen_s$SN/$s; E=yaw_a1${s%%_*}_s$SN
+evals() { for s in c_part e_wholecol; do g=$A/gen_s$SN/$s; E=yaw_a1${s%%_*}_s$SN
   [ -f $V/out/$E/values.txt ] || bash $V/run_eval.sh $E $g/yawg glb 0 > $F/logs/eval_$E.log 2>&1
   echo "CV|$s | $(grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $V/out/$E/values.txt 2>/dev/null | tr -s ' \t\n' ' ') | $(date +%H:%M:%S)"; done; }
 mkdir -p $A/meas_s$SN

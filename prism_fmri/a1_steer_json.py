@@ -44,7 +44,8 @@ for k in TE:
     S['d_partcol'][u] = {'plus': pl, 'minus': mi, 'part_alpha': pa, 'part_prompts': [an(WN[w]) + ' ' + cn for w in w4[i]]}
     PE[u] = an(WN[ww[i]]) + ' ' + cn
     S['e_wholecol'][u] = {'plus': a.plus.format(an=PE[u]), 'minus': a.minus.format(an=PE[u]), 'alpha': al(hw[i])}
-    INFO[u] = {'hf_whole_s': round(float(hw[i] / sd), 3), 'hf4_s': [round(float(x / sd), 3) for x in h4[i]], 'word_whole': WN[ww[i]], 'word4': [WN[w] for w in w4[i]]}
+    INFO[u] = {'key': k, 'hf_whole_s': round(float(hw[i] / sd), 3), 'hf4_s': [round(float(x / sd), 3) for x in h4[i]], 'word_whole': WN[ww[i]], 'word4': [WN[w] for w in w4[i]],
+               'rgb_whole': [round(float(x), 4) for x in WR[i]], 'rgb4': [[round(float(x), 4) for x in r4[i, b]] for b in range(4)], 'area4': [round(float(x), 4) for x in Z['area4'][i]]}
 for n, d in S.items(): json.dump(d, open(f'{a.out}/{n}.json', 'w'), indent=1)
 json.dump(PE, open(f'{a.out}/prompt_e_wholecol.json', 'w'), indent=1); json.dump(INFO, open(f'{a.out}/gt_info.json', 'w'), indent=1)
 aa = np.array([v['alpha'] for v in S['b_scalar'].values()]); pp = np.array([v['part_alpha'] for v in S['c_part'].values()])
