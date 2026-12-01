@@ -1,5 +1,5 @@
 #!/bin/bash
-# 5090에서 지금 도는 것만 한 화면: watch -n 10 bash status_5090.sh — 끝난 수/전체 · 속도 · 남은 시간 · 예상 종료(KST)
+# 5090에서 지금 도는 것만 한 화면: watch -n 1 bash status_5090.sh — 끝난 수/전체 · 속도 · 남은 시간 · 예상 종료(KST)
 W=/home/oem/jhj/MinD-3D++; E=$W/prism_e1; V=/home/oem/jhj/fair_eval/fair_eval/out; now=$(date +%s)
 eta() { local done=$1 total=$2 t0=$3; [ $done -le 0 ] && { echo "시작 전"; return; }; [ $done -ge $total ] && { echo "끝"; return; }
   local e=$(( now - t0 )); local r=$(( e * (total - done) / done )); echo "남은 약 $(( r / 60 ))분 · 끝 $(date -d @$(( now + r )) +%H:%M) KST"; }
