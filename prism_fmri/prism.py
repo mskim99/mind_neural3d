@@ -122,11 +122,11 @@ class PoseHead(nn.Module):
 class BranchDecoderLayer(nn.Module):
     """11-13 갈래별 cross-attention 디코더 층 (norm_first): self-attention → [Semantic cross-attention + Variational cross-attention] → FFN.
     두 cross-attention은 같은 입력에서 따로 계산해 더함 (IP-Adapter decoupled cross-attention 방식)."""
-    def __init__(self, d, nh, ff, dropout=0.0):
+    def __init__(self, d, nh, ff, dropout=0.0, use_v=True):
         super().__init__()
         self.sa = nn.MultiheadAttention(d, nh, dropout=dropout, batch_first=True)
         self.ca_s = nn.MultiheadAttention(d, nh, dropout=dropout, batch_first=True)
-        self.ca_v = nn.MultiheadAttention(d, nh, dropout=dropout, batch_first=True)
+        if use_v: self.ca_v = nn.MultiheadAttention(d, nh, dropout=dropout, batch_first=True)   # 12-01 S-2: use_v False면 Variational cross-attention 없음 (메모리 = Semantic만)
         self.n1 = nn.LayerNorm(d); self.n2 = nn.LayerNorm(d); self.n3 = nn.LayerNorm(d)
         self.f1 = nn.Linear(d, ff); self.f2 = nn.Linear(ff, d); self.do = nn.Dropout(dropout)
     def forward(self, x, ms, mv, vb=None):                                      # x [B, Q, d], ms [B, 1, d], mv [B, M, d], vb [B, M] V 토큰별 점수 더하기 (11-20 영역 가중, 없으면 이전과 같음)
@@ -134,7 +134,8 @@ class BranchDecoderLayer(nn.Module):
         mask = None
         if vb is not None:
             nh = self.ca_v.num_heads; mask = vb.to(h.dtype)[:, None, :].expand(-1, h.shape[1], -1).repeat_interleave(nh, 0)   # [B·heads, Q, M]
-        h = self.n2(x); x = x + self.do(self.ca_s(h, ms, ms, need_weights=False)[0]) + self.do(self.ca_v(h, mv, mv, attn_mask=mask, need_weights=False)[0])
+        h = self.n2(x); x = x + self.do(self.ca_s(h, ms, ms, need_weights=False)[0])
+        if mv is not None: x = x + self.do(self.ca_v(h, mv, mv, attn_mask=mask, need_weights=False)[0])
         return x + self.do(self.f2(self.do(F.gelu(self.f1(self.n3(x))))))
 
 
@@ -239,7 +240,7 @@ class Prism(nn.Module):
     """encoder: 피험자별 fMRI ViT 리스트 (n_subjects개, 고정). ViT · Semantic · Variational은 피험자마다 따로 (각자 자기 피험자 데이터로만 학습).
     공유: Temporal Stem · SV Encoder · Perceptive(Subject Projector · 피험자 분류 · FiLM) · Transformer Decoder."""
     def __init__(self, encoder, n_classes, n_subjects, d=1024, splits=(384, 384, 256), dc=768, n_query=1374, dec_layers=2, n_frames=10,
-                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, app_in='all', sem_pool='attn', sem_block=0):
+                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, app_in='all', sem_pool='attn', sem_block=0, v_patch=True):
         super().__init__()
         assert mem in ('cat', 'branch'); self.mem = mem; self.v_center = bool(v_center) and mem == 'branch'   # 11-13 새 구조 (맨 위 설명)
         assert mem == 'cat' or sem_clip == 'front', 'mem branch는 sem_clip front에서만'
@@ -354,22 +355,24 @@ class Prism(nn.Module):
         self.query = nn.Parameter(torch.randn(1, n_query, dc) * 0.02)
         if mem == 'branch':
             self.type_emb = nn.Parameter(torch.zeros(4, dc))             # Semantic / Variational head 토큰 / patch 토큰 / (v_center) 변화량 토큰
+            self.v_patch = bool(v_patch)                                    # 12-01 S-2: False면 Variational patch 토큰 · V cross-attention 없음 (디코더 메모리 = Semantic만, V 조각은 Statistic Regressor만)
+            if not self.v_patch: assert var_heads == 'none' and not v_center and not region_w and not oracle_sil and not sil_tmpl, 'v_patch 0은 var_heads none에서만 (v_center · region_w · oracle_sil 없이)'
             vt = lambda: nn.Sequential(nn.LayerNorm(dv), nn.Linear(dv, dc), nn.GELU(), nn.Linear(dc, dc))
-            self.var_tok = nn.ModuleList([vt() for _ in range(Ks)])         # V 채널 patch 토큰 → dc (피험자별)
+            if self.v_patch: self.var_tok = nn.ModuleList([vt() for _ in range(Ks)])         # V 채널 patch 토큰 → dc (피험자별)
             if self.v_center: self.var_tok_r = nn.ModuleList([vt() for _ in range(Ks)])   # 프레임별 변화량용
             assert sem_loc in (0, 1, 2, 4, 8, 16); self.sem_loc = sem_loc      # 11-15 A: Semantic 위치 토큰 g×g개 (0 = 끔, 토큰 1개만)
             if sem_loc:                                                     # 고정 ViT patch 토큰(프레임 평균) → LN · Linear(d → dc) (피험자별) → 이웃 평균으로 g×g → + 위치 embedding
                 self.sem_loc_proj = nn.ModuleList([nn.Sequential(nn.LayerNorm(d), nn.Linear(d, dc)) for _ in range(Ks)])
                 self.sem_loc_pos = nn.Parameter(torch.randn(sem_loc * sem_loc, dc) * 0.02)
             assert v_pool in (1, 2, 4, 8); self.v_pool = v_pool           # 11-13: patch 토큰을 이웃 k×k끼리 평균 (2 → 프레임당 64개), 토큰 수 줄이기
-            self.var_pos = nn.Parameter(torch.randn(256 // v_pool ** 2, dc) * 0.02)      # patch(뇌 조각) 위치 embedding, 공유 (피험자 모두 같은 평면 지도)
+            if self.v_patch: self.var_pos = nn.Parameter(torch.randn(256 // v_pool ** 2, dc) * 0.02)      # patch(뇌 조각) 위치 embedding, 공유 (피험자 모두 같은 평면 지도)
             self.sil_tmpl = bool(sil_tmpl)                                      # 11-19 V-T: 범주 평균 실루엣(train) 13장을 Semantic 예측 범주 확률로 섞어 같은 자리에 (정답 안 씀)
             if self.sil_tmpl: self.register_buffer('cat_sil', torch.zeros(n_classes, 32, 32)); oracle_sil = True
             self.oracle_sil = bool(oracle_sil)                                  # 11-18 V-0 (진단 전용, 상한): 정답 실루엣 지도(영상 10프레임 평균 32×32)를 4×4 조각 64개 토큰으로 V 메모리에 붙임 (공통, 평가 입력으로 못 씀)
             if self.oracle_sil:
                 self.osil_proj = nn.Sequential(nn.Linear(16, dc), nn.GELU(), nn.Linear(dc, dc))
                 self.osil_pos = nn.Parameter(torch.randn(64, dc) * 0.02); self.osil_type = nn.Parameter(torch.zeros(dc))
-            self.dec = nn.ModuleList([BranchDecoderLayer(dc, 12, 4 * dc, dropout) for _ in range(dec_layers)])
+            self.dec = nn.ModuleList([BranchDecoderLayer(dc, 12, 4 * dc, dropout, use_v=self.v_patch) for _ in range(dec_layers)])
         else:
             self.type_emb = nn.Parameter(torch.zeros(2, dc))             # Semantic / Variational 토큰 구분
             layer = nn.TransformerDecoderLayer(dc, 12, 4 * dc, dropout=dropout, batch_first=True, norm_first=True)
@@ -543,7 +546,9 @@ class Prism(nn.Module):
             agg_in = torch.cat(feats if self.var_mode == 'feat' else vals, -1)          # feat: LayerNorm 특징 head 수×256
             var_feat = _route(self.aggregate, subj, agg_in)
             out['var_vec'] = var_feat.mean(1)
-        if self.mem == 'branch':                                                     # 11-13: head 토큰 T개 + patch 토큰 (평균 안 냄) → Variational Features [B, T + T·256 (v_center: + 256), dc]
+        if self.mem == 'branch' and not getattr(self, 'v_patch', True):              # 12-01 S-2: patch 토큰 없음 → V 메모리 없음 (V 조각은 Statistic Regressor만)
+            var_feat = None; out['var_vec'] = v[:, :, 1:].mean((1, 2))
+        elif self.mem == 'branch':                                                     # 11-13: head 토큰 T개 + patch 토큰 (평균 안 냄) → Variational Features [B, T + T·256 (v_center: + 256), dc]
             vp = v[:, :, 1:]; te = self.time_emb(frame_idx) * (0.0 if self.no_frame_emb else 1.0)   # [B, T, 256, dv], [B, T, dc]
             if self.v_pool > 1:                                                      # 이웃 patch k×k 평균 (16×16 → (16/k)²)
                 k = self.v_pool; vp = vp.reshape(B, T, 16 // k, k, 16 // k, k, -1).mean((3, 5)).flatten(2, 3)
@@ -587,13 +592,14 @@ class Prism(nn.Module):
         out['sem_feat'] = sem_feat; out['var_feat'] = var_feat                    # 바꿔 끼우기용 (판정 2)
         if sem_override is not None:
             sem_feat = sem_feat.mean(0, keepdim=True).expand_as(sem_feat) if isinstance(sem_override, str) else sem_override.to(sem_feat.dtype)
-        if var_override is not None:
+        if var_override is not None and var_feat is not None:
             var_feat = var_feat.mean(0, keepdim=True).expand_as(var_feat) if isinstance(var_override, str) else var_override.to(var_feat.dtype)
         if self.mem == 'branch':                                                     # 재구성 (공유): 갈래별 cross-attention, FiLM은 두 갈래에 같은 γ, β
-            ms = self.drop(sem_feat + self.type_emb[0]); mv = self.drop(var_feat)
+            ms = self.drop(sem_feat + self.type_emb[0]); mv = self.drop(var_feat) if var_feat is not None else None   # S-2: V 메모리 없으면 None
             if self.use_film:
                 gamma, beta = self.film(h).chunk(2, -1)
-                ms = ms * (1 + gamma[:, None]) + beta[:, None]; mv = mv * (1 + gamma[:, None]) + beta[:, None]
+                ms = ms * (1 + gamma[:, None]) + beta[:, None]
+                if mv is not None: mv = mv * (1 + gamma[:, None]) + beta[:, None]
             x = self.query.expand(B, -1, -1)
             vb = vbias if hasattr(self, 'rw') and var_override is None else None
             for l in self.dec: x = l(x, ms, mv, vb)
@@ -640,7 +646,7 @@ def build_from_ckpt(ck, repo):
                   calib=bool(int(args.get('calib', 0) or 0)), shared_sv=bool(int(args.get('shared_sv', 0) or 0)),
                   calib_bound=float(args.get('calib_bound', 0) or 0), calib_renorm=bool(int(args.get('calib_renorm', 0) or 0)), oracle_sil=bool(args.get('oracle_sil', '') or ''), sil_tmpl=bool(args.get('sil_tmpl', '') or ''), lin_norm=bool(int(args.get('lin_norm', 0) or 0)), csr_drop=args.get('csr_drop', '') or '', no_frame_emb=bool(int(args.get('no_frame_emb', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
-                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0))
+                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))))
     check_load(model, ck['model'])
     return model
 
