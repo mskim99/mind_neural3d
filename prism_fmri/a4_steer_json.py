@@ -8,12 +8,13 @@ import os, sys, json, argparse
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from a3_steer_json import PAIRS
 p = argparse.ArgumentParser(); p.add_argument('--steer', required=True); p.add_argument('--base', required=True)
-p.add_argument('--cond', choices=['base', 'p1', 'p22', 'x22m8', 'avg6', 'avg13'], required=True); p.add_argument('--tag', required=True); p.add_argument('--out', required=True)
+p.add_argument('--cond', choices=['base', 'p1', 'p22', 'x22m8', 'avg6', 'avg13', 'm2', 'm4', 'm4p', 'm6'], required=True); p.add_argument('--tag', required=True); p.add_argument('--out', required=True)
 a = p.parse_args()
 ST = json.load(open(a.steer, encoding='utf-8')); BASE = json.load(open(a.base, encoding='utf-8'))
 assert set(ST) == set(BASE), (len(ST), len(BASE))
 TXT = {'p1': (PAIRS[1][0], PAIRS[1][1]), 'p22': (PAIRS[22][0], PAIRS[22][1]), 'x22m8': (PAIRS[22][0], PAIRS[8][1])}
-AVG = {'avg6': [7, 8, 10, 11, 16, 22], 'avg13': [1, 5, 6, 7, 8, 9, 10, 11, 16, 20, 22, 27, 30]}
+AVG = {'avg6': [7, 8, 10, 11, 16, 22], 'avg13': [1, 5, 6, 7, 8, 9, 10, 11, 16, 20, 22, 27, 30],
+       'm2': [10, 22], 'm4': [7, 10, 16, 22], 'm4p': [1, 16, 20, 22], 'm6': [7, 8, 10, 11, 16, 22]}   # 11:54 사용자: 어떤 쌍 · 몇 쌍 (m6 = avg6과 같은 쌍)
 R = {}
 for u, s in ST.items():
     assert s['plus'] == f'{BASE[u]} {PAIRS[1][0]}' and s['minus'] == f'{BASE[u]} {PAIRS[1][1]}', (u, s)   # steer.json = 쌍 1 문장인지 확인
