@@ -14,9 +14,12 @@ NAME = {'02691156': 'airplane', '02828884': 'bench', '02933112': 'cabinet', '029
         '03636649': 'lamp', '03691459': 'loudspeaker', '04090263': 'rifle', '04256520': 'sofa', '04379243': 'table', '04401088': 'telephone', '04530566': 'boat'}
 CATS = sorted(NAME); TPL = ['a 3D object of a {}.', 'a 3D rendering of a {}.', 'a photo of a {}.', 'a rendering of a {} on a white background.']
 M = CLIPModel.from_pretrained(a.model).eval(); P = CLIPProcessor.from_pretrained(a.model)
+# 12-02 G-2: 새 transformers는 get_*_features가 텐서 대신 BaseModelOutputWithPooling을 돌려줌 → 옛 get_*_features와 같은 계산(pooled → projection)을 직접 함
+def TF(**k): return M.text_projection(M.text_model(**k)[1])
+def IF(**k): return M.visual_projection(M.vision_model(**k)[1])
 T = []
 for c in CATS:
-    t = M.get_text_features(**P(text=[s.format(NAME[c]) for s in TPL], return_tensors='pt', padding=True)); t = t / t.norm(dim=-1, keepdim=True); t = t.mean(0); T.append(t / t.norm())
+    t = TF(**P(text=[s.format(NAME[c]) for s in TPL], return_tensors='pt', padding=True)); t = t / t.norm(dim=-1, keepdim=True); t = t.mean(0); T.append(t / t.norm())
 T = torch.stack(T)
 def white(f):
     im = Image.open(f).convert('RGBA'); bg = Image.new('RGBA', im.size, (255, 255, 255, 255)); bg.alpha_composite(im); return bg.convert('RGB')
@@ -27,7 +30,7 @@ for kv in a.dirs:
     for k, u in enumerate(U):
         fs = [f'{d}/{u}/{v}.png' for v in range(6) if os.path.exists(f'{d}/{u}/{v}.png')]
         if not fs: continue
-        f = M.get_image_features(**P(images=[white(x) for x in fs], return_tensors='pt')); f = f / f.norm(dim=-1, keepdim=True); f = f.mean(0); f = f / f.norm()
+        f = IF(**P(images=[white(x) for x in fs], return_tensors='pt')); f = f / f.norm(dim=-1, keepdim=True); f = f.mean(0); f = f / f.norm()
         s = (100 * T @ f).softmax(0).numpy(); R[u] = {'pred': CATS[int(s.argmax())], 'score': [round(float(x), 4) for x in s], 'nview': len(fs)}
         if (k + 1) % 26 == 0: el = time.time() - t0; print(f'{name} {k + 1}/{len(U)} · {(k + 1) / el:.2f}개/s · 끝 {time.strftime("%H:%M", time.localtime(time.time() + el / (k + 1) * (len(U) - k - 1)))}', flush=True)
     json.dump(R, open(of, 'w'), indent=0); print('CLIP_DONE', name, len(R), time.strftime('%H:%M:%S'), flush=True)
