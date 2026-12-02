@@ -40,6 +40,8 @@ p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D�
 p.add_argument('--film', default='')   # 11-30 B-0: FiLM 주입 체크포인트(b0/b0_train.py best.pt), --slat_text와 같이. 텍스트판 SLat flow 블록마다 h(1 + γ) + β
 p.add_argument('--film_z', default='')   # 11-30 B-0: {이름: [PC1, PC2]} json (없는 이름은 주입 없음)
 p.add_argument('--ss_ft', default='')   # 12-01 G-1b: 형상 flow(sparse_structure_flow_model)에 미세조정 가중치(v4_train.py ft_*.pt, cross-attention + norm2) 덮어씀. 기본 = 원래 가중치
+p.add_argument('--ss_thr', type=float, default=0.0)   # 12-02 G-5: 1단계 구조 디코더 점유 문턱 (logit > 문턱, 기본 0 = TRELLIS 그대로). gen(--pred 경로) · ss · ssdec · gen --ss_z에 적용
+p.add_argument('--ss_cfg', type=float, default=None)   # 12-02 G-5: 1단계(형상 flow) CFG 세기 덮어쓰기 (기본 None = pipeline.json 값 그대로 5.0, 구간 · step은 그대로)
 p.add_argument('--ss_ft_mix', type=float, default=1.0)   # 12-01 G-1c: 미세조정한 키만 θ = (1 − m) · θ원래 + m · θ미세조정 (1.0 = 지금 동작)
 #   외형 단계 스텝마다 v = v_CFG(기준 문장) + α · [v(plus) − v(minus)] (차이에는 CFG 배율을 곱하지 않음, 모든 스텝). α = 0이거나 이름이 없으면 기준 그대로
 p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러 조향 세트 생성 {태그: {이름: 조향}} → <out>/<태그>/<이름>/<이름>.glb (--slat_text와 같이, --slat_steer 대신)
@@ -105,6 +107,8 @@ if a.ss_ft:   # G-1b: 키 'fm.blocks.N....'(v4_train Flow 래퍼) → 'blocks.N.
     _d0 = sum(float((_sd[k].float().cpu() - v.float()).abs().mean()) for k, v in _hit.items()) / len(_hit)
     _fm.load_state_dict(_hit, strict=False)
     print('형상 flow 미세조정', a.ss_ft, '| 섞기', a.ss_ft_mix, '| 바꾼 키', len(_hit), '/', len(_sd), '| 예:', sorted(_hit)[:2], '| 원래와 평균 차', round(_d0, 6), flush=True)
+if a.ss_cfg is not None:   # G-5: 형상 단계 CFG 세기만 바꿈
+    pipe.sparse_structure_sampler_params = {**pipe.sparse_structure_sampler_params, 'cfg_strength': a.ss_cfg}; print('형상 CFG 세기 덮어씀', a.ss_cfg, flush=True)
 for f in ('preprocess_image', 'get_cond', 'sample_sparse_structure', 'sample_slat', 'decode_slat'):
     assert hasattr(pipe, f), f'TRELLIS API에 {f} 없음'
 print('기본 sampler', pipe.sparse_structure_sampler_params, pipe.slat_sampler_params, type(pipe.slat_sampler).__name__, flush=True)
@@ -210,10 +214,15 @@ def sdedit(slat0, cond2, t0):   # 정규화 공간에서 t0까지 노이즈 → 
 
 def generate(cond, cond2, z=None):
     if z is not None:   # TRELLIS sample_sparse_structure의 마지막 줄과 같은 식
-        coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z) > 0)[:, [0, 2, 3, 4]].int()
+        coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z) > a.ss_thr)[:, [0, 2, 3, 4]].int()
         if len(coords) == 0: return None   # 빈 형상 (prior 생성 z) → 호출한 쪽에서 건너뜀
-    else:
+    elif a.ss_thr == 0:
         coords = pipe.sample_sparse_structure(cond, 1)
+    else:   # G-5: TRELLIS sample_sparse_structure와 같은 식(CPU noise → device, 같은 sampler · params), 마지막 문턱만 a.ss_thr
+        fm_ = pipe.models['sparse_structure_flow_model']; r_ = fm_.resolution
+        noise_ = torch.randn(1, fm_.in_channels, r_, r_, r_).to(pipe.device)
+        z_ = pipe.sparse_structure_sampler.sample(fm_, noise_, **cond, **pipe.sparse_structure_sampler_params, verbose=False).samples
+        coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z_) > a.ss_thr)[:, [0, 2, 3, 4]].int()
     if TP is not None:
         slat = TP.sample_slat(TP.get_cond([cond2]), coords)                   # cond2 = 문장
     elif a.slat_pred and a.slat_t0 < 1:
@@ -288,7 +297,7 @@ elif a.mode in ('ss', 'ssdec'):
                 z = pipe.sparse_structure_sampler.sample(fm, noise, **make_cond(X), **pipe.sparse_structure_sampler_params, verbose=False).samples
             else:
                 z = X
-            occ = (dec(z) > 0)[:, 0].cpu().numpy()
+            occ = (dec(z) > a.ss_thr)[:, 0].cpu().numpy()
         for j, n in enumerate(nb):
             if a.mode == 'ss': np.save(f'{a.out}/z/{n}.npy', (z[j].float() if a.z32 else z[j].half()).cpu().numpy())
             np.save(f'{a.out}/occ/{n}.npy', np.packbits(occ[j].reshape(-1)))
