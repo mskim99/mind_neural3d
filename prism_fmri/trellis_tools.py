@@ -36,6 +36,7 @@ p.add_argument('--slat_t0', type=float, default=1.0)   # < 1이면 외형 단계
 p.add_argument('--names', default='')   # gscheck: 이 목록의 이름만
 p.add_argument('--slat_text', default='')   # 외형 = 텍스트판, {이름: 문장} json
 p.add_argument('--text_model', default='microsoft/TRELLIS-text-base')
+p.add_argument('--slat_mix', default='')   # 12-03 A-7 (받은 문서 Appearance 방식): {이름: {"plus": 문장, "minus": 문장, "w": π⁺ − π⁻}} → 외형 단계 조건 = m + w·d (m = (c⁺ + c⁻)/2, d = (c⁺ − c⁻)/2, c = 텍스트 인코더 토큰열 77개 그대로), neg_cond는 TRELLIS 그대로(null_cond). --slat_text와 같이, 없는 이름은 종전 문장
 p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D식 속도 차이 조향, --slat_text와 같이): {이름: {"plus": 문장, "minus": 문장, "alpha": α}}
 p.add_argument('--film', default='')   # 11-30 B-0: FiLM 주입 체크포인트(b0/b0_train.py best.pt), --slat_text와 같이. 텍스트판 SLat flow 블록마다 h(1 + γ) + β
 p.add_argument('--film_z', default='')   # 11-30 B-0: {이름: [PC1, PC2]} json (없는 이름은 주입 없음)
@@ -146,6 +147,14 @@ if a.film:
 def set_film(name):
     if FILM is not None: FILM.z = torch.tensor([FZ[name]], dtype=torch.float32, device='cuda') if name in FZ else None
 STEER = {}; CUR = {'name': None}
+import json
+MIX = json.load(open(a.slat_mix, encoding='utf-8')) if a.slat_mix else {}
+if MIX: assert a.slat_text and not (a.slat_steer or a.steer_runs), '--slat_mix는 --slat_text와 같이, 조향과는 따로'; print('A-7 임베딩 보간', len(MIX), flush=True)
+def mix_cond(name):   # A-7: c = m + w·d = π⁺c⁺ + π⁻c⁻ (π⁺ + π⁻ = 1일 때)
+    e = MIX.get(name)
+    if e is None: return None
+    cp, cm = TP.encode_text([e['plus']]), TP.encode_text([e['minus']]); w = float(e['w'])
+    return {'cond': (cp + cm) * 0.5 + (cp - cm) * (0.5 * w), 'neg_cond': TP.text_cond_model['null_cond']}
 RUNS = None
 if a.slat_steer or a.steer_runs:
     import json as _js
@@ -237,7 +246,7 @@ def generate(cond, cond2, z=None):
         z_ = pipe.sparse_structure_sampler.sample(fm_, noise_, **cond, **pipe.sparse_structure_sampler_params, verbose=False).samples
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z_) > a.ss_thr)[:, [0, 2, 3, 4]].int()
     if TP is not None:
-        slat = TP.sample_slat(TP.get_cond([cond2]), coords)                   # cond2 = 문장
+        slat = TP.sample_slat(mix_cond(CUR['name']) or TP.get_cond([cond2]), coords)   # cond2 = 문장 (A-7 --slat_mix면 두 문장 임베딩 보간)
     elif a.slat_pred and a.slat_t0 < 1:
         slat = sdedit(pipe.sample_slat(cond, coords), cond2, a.slat_t0)
     else:
@@ -365,7 +374,7 @@ else:
         else:
             (cond, cond2), z = load_conds(name), None
         if cond2 is None: print('외형 토큰 없음', name, flush=True); continue
-        set_steer(name); set_film(name)
+        set_steer(name); set_film(name); CUR['name'] = name
         torch.manual_seed(a.seed)
         if a.ss_z and a.ss_rng:   # TRELLIS sample_sparse_structure: torch.randn(n, C, R, R, R) (CPU) → .to(device)와 같은 소비
             _fm = pipe.models['sparse_structure_flow_model']; torch.randn(1, _fm.in_channels, _fm.resolution, _fm.resolution, _fm.resolution)
