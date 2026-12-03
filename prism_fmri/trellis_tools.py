@@ -43,6 +43,7 @@ p.add_argument('--ss_ft', default='')   # 12-01 G-1b: 형상 flow(sparse_structu
 p.add_argument('--ss_thr', type=float, default=0.0)   # 12-02 G-5: 1단계 구조 디코더 점유 문턱 (logit > 문턱, 기본 0 = TRELLIS 그대로). gen(--pred 경로) · ss · ssdec · gen --ss_z에 적용
 p.add_argument('--ss_cfg', type=float, default=None)   # 12-02 G-5: 1단계(형상 flow) CFG 세기 덮어쓰기 (기본 None = pipeline.json 값 그대로 5.0, 구간 · step은 그대로)
 p.add_argument('--ss_ft_mix', type=float, default=1.0)   # 12-01 G-1c: 미세조정한 키만 θ = (1 − m) · θ원래 + m · θ미세조정 (1.0 = 지금 동작)
+p.add_argument('--ss_guide', default='ft', choices=['ft', 'uncond_frz', 'guide_frz'])   # 12-03 G-6: 형상 CFG에서 얼린 가중치를 쓸 곳. ft = 지금 동작(전부 미세조정) / uncond_frz = v조건(미세) + s·[v조건(미세) − v무조건(얼린)] / guide_frz = v조건(미세) + s·[v조건(얼린) − v무조건(얼린)]. --ss_ft와 같이
 #   외형 단계 스텝마다 v = v_CFG(기준 문장) + α · [v(plus) − v(minus)] (차이에는 CFG 배율을 곱하지 않음, 모든 스텝). α = 0이거나 이름이 없으면 기준 그대로
 p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러 조향 세트 생성 {태그: {이름: 조향}} → <out>/<태그>/<이름>/<이름>.glb (--slat_text와 같이, --slat_steer 대신)
 #   조향 항목은 {"plus", "minus", "alpha"} 하나 또는 {"branches": [{"plus", "minus", "alpha"}, …]} (V-18 여러 갈래: v = v_CFG + Σ_k α_k · [v(plus_k) − v(minus_k)])
@@ -99,6 +100,7 @@ print('model', a.model, flush=True)
 pipe = TrellisImageTo3DPipeline.from_pretrained(a.model); pipe.cuda()
 if a.ss_ft:   # G-1b: 키 'fm.blocks.N....'(v4_train Flow 래퍼) → 'blocks.N....', 원래 dtype으로
     _fm = pipe.models['sparse_structure_flow_model']; _sd = _fm.state_dict(); _ft = torch.load(a.ss_ft, map_location='cpu'); _hit = {}
+    if a.ss_guide != 'ft': import copy; SS_FRZ = copy.deepcopy(_fm).eval()   # G-6: 미세조정 덮어쓰기 전 얼린 형상 flow 사본
     for _k, _v in _ft.items():
         _kk = _k[3:] if _k.startswith('fm.') else _k
         assert _kk in _sd and _sd[_kk].shape == _v.shape, f'형상 flow에 없는 키 / 모양 다름: {_k}'
@@ -107,6 +109,17 @@ if a.ss_ft:   # G-1b: 키 'fm.blocks.N....'(v4_train Flow 래퍼) → 'blocks.N.
     _d0 = sum(float((_sd[k].float().cpu() - v.float()).abs().mean()) for k, v in _hit.items()) / len(_hit)
     _fm.load_state_dict(_hit, strict=False)
     print('형상 flow 미세조정', a.ss_ft, '| 섞기', a.ss_ft_mix, '| 바꾼 키', len(_hit), '/', len(_sd), '| 예:', sorted(_hit)[:2], '| 원래와 평균 차', round(_d0, 6), flush=True)
+if a.ss_guide != 'ft':   # G-6: 형상 sampler(guidance 구간 mixin)의 _inference_model만 바꿈 — 구간 밖은 지금처럼 v조건(미세조정)
+    assert a.ss_ft, '--ss_guide는 --ss_ft와 같이'
+    from trellis.pipelines.samplers.flow_euler import FlowEulerSampler
+    _smp = pipe.sparse_structure_sampler; assert _smp is not pipe.slat_sampler and hasattr(_smp, '_inference_model')
+    def _ss_inf(model, x_t, t, cond, neg_cond, cfg_strength, cfg_interval, **kw):
+        v = lambda m, c: FlowEulerSampler._inference_model(_smp, m, x_t, t, c, **kw)
+        pc = v(model, cond)
+        if not (cfg_interval[0] <= t <= cfg_interval[1]): return pc
+        if a.ss_guide == 'uncond_frz': return (1 + cfg_strength) * pc - cfg_strength * v(SS_FRZ, neg_cond)
+        return pc + cfg_strength * (v(SS_FRZ, cond) - v(SS_FRZ, neg_cond))
+    _smp._inference_model = _ss_inf; print('형상 CFG 갈래', a.ss_guide, '(얼린 사본 사용)', flush=True)
 if a.ss_cfg is not None:   # G-5: 형상 단계 CFG 세기만 바꿈
     pipe.sparse_structure_sampler_params = {**pipe.sparse_structure_sampler_params, 'cfg_strength': a.ss_cfg}; print('형상 CFG 세기 덮어씀', a.ss_cfg, flush=True)
 for f in ('preprocess_image', 'get_cond', 'sample_sparse_structure', 'sample_slat', 'decode_slat'):
