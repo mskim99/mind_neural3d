@@ -19,7 +19,9 @@ KI = [{str(k): i for i, k in enumerate(z['keys'])} for z in (Z9, ZB, ZA)]
 ok = set(KI[0]) & set(KI[1]) & set(KI[2]); TR = [k for k in lst('train') if k in ok]; TE = [k for k in lst('test') if k in ok]
 def desc(ks):
     g = lambda z, K, n: z[n][[K[k] for k in ks]].reshape(len(ks), -1).astype(np.float64)
-    return np.concatenate([g(Z9, KI[0], 'tex_ob'), g(ZB, KI[1], 'hbmap8_avg'), g(Z9, KI[0], 'mask8_avg'), g(ZA, KI[2], 'tex4')], 1)
+    t4 = ZA['tex4'][[KI[2][k] for k in ks]].astype(np.float64); wt = ZA['whole_tex'][[KI[2][k] for k in ks]].astype(np.float64)[:, None]
+    t4 = np.where(np.isnan(t4), wt, t4).reshape(len(ks), -1)   # 12-03: 빈 높이 칸(34개 물체)은 NaN → 그 물체 전체 12대역 값으로 채움 (A-1 색 칸과 같은 규칙)
+    return np.concatenate([g(Z9, KI[0], 'tex_ob'), g(ZB, KI[1], 'hbmap8_avg'), g(Z9, KI[0], 'mask8_avg'), t4], 1)
 NAMES = [f'tex{i}' for i in range(12)] + [f'hb8_{i}' for i in range(64)] + [f'mask8_{i}' for i in range(64)] + [f'tex4_{i // 12}_{i % 12}' for i in range(48)]
 Xtr, Xte = desc(TR), desc(TE); mu, sd = Xtr.mean(0), Xtr.std(0) + 1e-9; Dtr, Dte = (Xtr - mu) / sd, (Xte - mu) / sd
 assert Dtr.shape[1] == len(NAMES), (Dtr.shape, len(NAMES))

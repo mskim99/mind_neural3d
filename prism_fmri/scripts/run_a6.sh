@@ -16,7 +16,7 @@ for s in ${SUBS//,/ }; do for g in ft frz; do X=; [ $g = ft ] && X="--ss_ft $FT"
   echo "생성 점유 s${s}_$g $(ls $O/gen/s${s}_$g/occ | wc -l) | $(date +%H:%M:%S)"; done; done
 cd $W/run
 SL=$(echo $SUBS | sed 's/\([0-9]\)/sub-000\1/g')
-[ -f $O/out/a6_desc.npz ] || flock $W/gpu_heavy.lock $PY $PR/a6_read.py --repo $W/MinD-3D --data_root $DR --ckpt $W/prism_full/ausvp/model_final.pt \
+[ -f $O/out/a6_desc.npz ] && [ -z "$A6_REREAD" ] || flock $W/gpu_heavy.lock $PY $PR/a6_read.py --repo $W/MinD-3D --data_root $DR --ckpt $W/prism_full/ausvp/model_final.pt \
   --v9 $W/prism_v9/v9_feat.npz --v9b $W/prism_v9/v9_feat2.npz --a1 $W/prism_a1/stim.npz --subs $SL --out $O/out
 $PY $PR/a6_an.py --W $W --subs $SUBS --out $O/out
 cd $W && tar cf $O/a6.tar prism_a6/out/a6_an.json prism_a6/out/a6_read.json $(ls prism_a6/out/a6_perobj_*.npz)
