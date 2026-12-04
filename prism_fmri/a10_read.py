@@ -4,12 +4,12 @@
 #  피험자별(7명) × 라벨 세트별(L1 ~ L4, 로컬 a10_labels.py가 train 기준으로 만든 것) 머리 하나씩
 # 출력 <out>/pred_<sub>.npz : name_tr · name_te · logit_<세트>_tr · logit_<세트>_te   +  <out>/a10_read_log.json (세트별 마지막 손실 · train 정확도)
 # 사용 (MinD-3D++ venv, 실행 위치 $W/run): python a10_read.py --repo $W/MinD-3D --data_root $DR --ckpt <S-3> --labels <a10_labels.npz> --out $W/prism_a10
-import os, sys, json, math, argparse, numpy as np, torch, torch.nn as nn
+import os, sys, json, math, time, argparse, numpy as np, torch, torch.nn as nn
 sys.path.insert(0, '.'); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from prism import build_from_ckpt
 p = argparse.ArgumentParser()
 for k in ('repo', 'data_root', 'ckpt', 'labels', 'out'): p.add_argument('--' + k, required=True)
-p.add_argument('--subs', default='sub-0001,sub-0002,sub-0003,sub-0005,sub-0006,sub-0007,sub-0008'); p.add_argument('--sets', default='L1,L2,L3,L4')
+p.add_argument('--subs', default='sub-0001,sub-0002,sub-0003,sub-0005,sub-0006,sub-0007,sub-0008'); p.add_argument('--sets', default='L1,L1s,L2,L3,L4')   # L1s = L1′ 본 것 기준 (사용자 12-04 17:06)
 p.add_argument('--steps', type=int, default=2857); p.add_argument('--warmup', type=int, default=71)
 p.add_argument('--bs', type=int, default=8); p.add_argument('--lr', type=float, default=1e-4); p.add_argument('--wd', type=float, default=0.01); p.add_argument('--seed', type=int, default=0)
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True)
@@ -42,7 +42,7 @@ for sub in a.subs.split(','):
         return torch.cat(X)
     IDTR = [k for k in lst('train') if os.path.exists(os.path.join(a.data_root, sub, 'npy_data', k + '.npy'))]; IDTE = lst('test')
     Xtr = feats(IDTR); Xte = feats(IDTE); h.remove()
-    print(f'A10_FEAT {sub} train {tuple(Xtr.shape)} test {tuple(Xte.shape)}', flush=True)
+    print(f'A10_FEAT {time.strftime("%H:%M:%S")} {sub} train {tuple(Xtr.shape)} test {tuple(Xte.shape)}', flush=True)
     R = {'name_tr': np.array(IDTR), 'name_te': np.array(IDTE)}; Xg = Xtr.cuda(); Xtg = Xte.cuda(); LOG[sub] = {}
     for s in SETS:
         y = torch.tensor([int(LB[s][LK[k]]) for k in IDTR]); K = int(LB[s].max()) + 1
@@ -60,7 +60,7 @@ for sub in a.subs.split(','):
         with torch.no_grad(): ltr = hd(Xg).cpu().numpy(); lte = hd(Xtg).cpu().numpy()
         R[f'logit_{s}_tr'] = ltr.astype(np.float32); R[f'logit_{s}_te'] = lte.astype(np.float32)
         m = y.numpy() >= 0; LOG[sub][s] = {'K': K, 'loss_last200': round(float(np.mean(L[-200:])), 4), 'train_acc': round(float((ltr.argmax(1)[m] == y.numpy()[m]).mean()), 3)}
-        print(f'A10_HEAD {sub} {s} K {K} loss {LOG[sub][s]["loss_last200"]} train_acc {LOG[sub][s]["train_acc"]}', flush=True)
+        print(f'A10_HEAD {time.strftime("%H:%M:%S")} {sub} {s} K {K} loss {LOG[sub][s]["loss_last200"]} train_acc {LOG[sub][s]["train_acc"]}', flush=True)
     np.savez(f'{a.out}/pred_{sub}.npz', **R); del Xg, Xtg; torch.cuda.empty_cache()
 json.dump(LOG, open(f'{a.out}/a10_read_log.json', 'w', encoding='utf-8'), ensure_ascii=False, indent=1)
 print('A10_READ_DONE', flush=True)
