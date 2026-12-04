@@ -8,7 +8,16 @@ A=$W/prism_a10; PY=$W/venv/bin/python; mkdir -p $A
 CK=$W/prism_full/aup_app_v384_noshapehead_semblock_nopatch_bank/model_final.pt
 for f in $CK $A/a10_labels.npz; do [ -f $f ] || { echo "없음 $f — 멈춤"; exit 1; }; done
 echo "=== A-10 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h) | 디스크 $(df -h $W | tail -1 | awk '{print $4" 남음 ("$5")"}')"
-echo "CKPT|$(stat -c %s $CK)|$(sha256sum $CK | cut -c1-64)" | tee $A/ckpt_sha256.txt
+SHA0=b5cb92aaeaa9a4aeb9129c9f77e3543dcaec6392adedee77ce094159e16803c9   # Pro6000 원본 (small.tar withdraw/manifest/ckpt_sha256.txt, 총괄 12-04)
+SHA=$(sha256sum $CK | cut -c1-64); echo "CKPT|$(stat -c %s $CK)|$SHA|원본 $SHA0" | tee $A/ckpt_sha256.txt
+[ "$SHA" = "$SHA0" ] || { echo "S-3 체크포인트 sha256이 원본과 다름 — 멈춤"; exit 1; }
+# OS 재설치(12-04) 뒤 점검: env · 데이터 · 문장 · GPU
+$PY -c "import torch; assert torch.cuda.is_available(); print('ENV|torch', torch.__version__, torch.cuda.get_device_name(0))" || { echo "env 안 됨 — 멈춤"; exit 1; }
+NTR=$(grep -c . $DR/annotations/core_train_list.txt); NTE=$(grep -c . $DR/annotations/core_test_list.txt)
+for s in sub-0001 sub-0002 sub-0003 sub-0005 sub-0006 sub-0007 sub-0008; do
+  n=$(ls $DR/$s/npy_data 2>/dev/null | wc -l); p=$W/prism_branch/subs/s3/${s}_keep/prompt_text.json
+  echo "DATA|$s|npy $n (목록 train $NTR + test $NTE)|문장 $([ -f $p ] && echo 있음 || echo 없음)"; [ $n -ge $NTE ] && [ -f $p ] || { echo "$s 데이터 · 문장 없음 — 멈춤"; exit 1; }
+done
 cd $W/run
 wait_gpu_free a10_read
 $PY $PR/a10_read.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --labels $A/a10_labels.npz --out $A 2>&1 | grep -aE "A10_|Error|Traceback|assert"
