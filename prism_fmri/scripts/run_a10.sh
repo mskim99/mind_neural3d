@@ -15,7 +15,7 @@ SHA=$(sha256sum $CK | cut -c1-64); echo "CKPT|$(stat -c %s $CK)|$SHA|원본 $SHA
 $PY -c "import torch; assert torch.cuda.is_available(); print('ENV|torch', torch.__version__, torch.cuda.get_device_name(0))" || { echo "env 안 됨 — 멈춤"; exit 1; }
 NTR=$(grep -c . $DR/annotations/core_train_list.txt); NTE=$(grep -c . $DR/annotations/core_test_list.txt)
 for s in sub-0001 sub-0002 sub-0003 sub-0005 sub-0006 sub-0007 sub-0008; do
-  n=$(ls $DR/$s/npy_data 2>/dev/null | wc -l); p=$W/prism_branch/subs/s3/${s}_keep/prompt_text.json
+  n=$(find $DR/$s/npy_data -name "*.npy" 2>/dev/null | wc -l); p=$W/prism_branch/subs/s3/${s}_keep/prompt_text.json
   echo "DATA|$s|npy $n (목록 train $NTR + test $NTE)|문장 $([ -f $p ] && echo 있음 || echo 없음)"; [ $n -ge $NTE ] && [ -f $p ] || { echo "$s 데이터 · 문장 없음 — 멈춤"; exit 1; }
 done
 cd $W/run
