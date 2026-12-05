@@ -9,15 +9,15 @@
 SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh || exit 1
 G=$W/prism_final7; PY=$W/venv/bin/python; TM=microsoft/TRELLIS-text-base; FT=$W/prism_a4/in/ft_A/ft_4000.pt; SB=$W/prism_branch/subs/s3
 F=/home/oem/jhj/fair_eval; V=$F/fair_eval; export FE_PY=$F/venv/bin/python FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender TORCH_HOME=$F/torch_home FE_WORKERS=${FE_WORKERS:-6}
-SUBS=${SUBS:-"2 3 5 7 8"}
+FS=${FS:-"2 3 5 7 8"}   # common.sh가 SUBS를 씀 → 이름 따로
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python "$@"); }
 freewait() { until [ "$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)" -ge $1 ]; do sleep 30; done; }
 cnt() { ls $1/*/*.glb 2>/dev/null | wc -l; }
 mkdir -p $G/json $G/gen $G/yaw $G/yawg $G/diag $G/react $G/clip $G/in
 [ -f $FT ] || { echo "없음 $FT — 멈춤"; exit 1; }
-for s in $SUBS; do d=$SB/sub-000${s}_keep; for f in $d/tokens $d/prompt_text.json $W/prism_s3/s$s/steer.json; do [ -e $f ] || { echo "없음 $f — 멈춤"; exit 1; }; done
+for s in $FS; do d=$SB/sub-000${s}_keep; for f in $d/tokens $d/prompt_text.json $W/prism_s3/s$s/steer.json; do [ -e $f ] || { echo "없음 $f — 멈춤"; exit 1; }; done
   [ $(ls $d/tokens | wc -l) -eq 104 ] || { echo "토큰 104개 아님 s$s — 멈춤"; exit 1; }; done
-echo "=== FINAL-7 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h) | ft_A $(md5sum < $FT | cut -c1-8) | 피험자 $SUBS"
+echo "=== FINAL-7 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h) | ft_A $(md5sum < $FT | cut -c1-8) | 피험자 $FS"
 post() {   # A-4 post()와 같음
   local s=$1 c=$2 t=s$1_$2 Y=$G/yaw/s$1
   if [ $c = base ]; then mkdir -p $Y
@@ -31,7 +31,7 @@ post() {   # A-4 post()와 같음
   $PY $PR/v8_react_feat.py --diag $G/diag --sets $t --out $G/react --workers 6 2>&1 | grep -aE "DONE|Error" | tail -1
   echo "POST_DONE|$t|$(date +%H:%M:%S)"; touch $G/yawg/$t.done; }
 evalq() {   # 8지표 + CLIP 줄: p1 전부 먼저, 그다음 base
-  for c in p1 base; do for s in $SUBS; do t=s${s}_$c; E=final7_$t
+  for c in p1 base; do for s in $FS; do t=s${s}_$c; E=final7_$t
     until [ -f $G/yawg/$t.done ]; do [ -f $G/gen_failed_$t ] && break; sleep 60; done
     [ -f $G/yawg/$t.done ] || { echo "EVAL_SKIP|$t|생성 안 됨"; continue; }
     echo "EVAL|$t|start|$(date +%H:%M:%S)"
@@ -41,7 +41,7 @@ evalq() {   # 8지표 + CLIP 줄: p1 전부 먼저, 그다음 base
     echo "CV|$t | $(grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $V/out/$E/values.txt 2>/dev/null | tr -s ' \t\n' ' ') | $(date +%H:%M:%S)"; done; done
   echo "=== EVAL_DONE $(date +%H:%M:%S)"; }
 evalq > $W/logs/final7_eval.log 2>&1 &
-for s in $SUBS; do for c in base p1; do t=s${s}_$c
+for s in $FS; do for c in base p1; do t=s${s}_$c
   if [ $(cnt $G/gen/$t) -lt 104 ]; then
     wait_gpu_free final7_$t; freewait 22000
     echo "GEN|$t|start|$(date +%H:%M:%S)"
