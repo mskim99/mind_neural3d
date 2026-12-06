@@ -28,7 +28,7 @@ for f in $CK $FT $(flist AP) $(flist APAC) $PR/f1_steer_json.py $PR/a4_steer_jso
 echo "=== FINAL-7 AP · APAC 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h) | ft_A sha ${FT_SHA:0:8} 확인 | GPU 후보 $LANES"
 
 # GPU 메모리 기록 (우리 프로세스만, 15초마다) → 최대값은 status · 결과 md에서
-( while :; do nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits 2>/dev/null | while IFS=', ' read -r u p m; do
+MAIN=$$; ( while :; do [ -d /proc/$MAIN ] || break; nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory --format=csv,noheader,nounits 2>/dev/null | while IFS=', ' read -r u p m; do
     grep -q "$JHJ_ROOT" /proc/$p/cmdline 2>/dev/null && echo "$(date +%H:%M:%S) $(nvidia-smi --query-gpu=index,uuid --format=csv,noheader | awk -F', ' -v u=$u '$2==u{print $1}') $p $m"; done >> $G/logs/gpumem.log
   [ -f $G/ALL_DONE ] && break; sleep 15; done ) &
 
@@ -36,7 +36,7 @@ echo "=== FINAL-7 AP · APAC 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR 
 for X in AP APAC; do S=$(fsub $X); N=$(fnum $X); d=$G/infer/${S}_as01_keep
   if [ ! -f $d/components.npz ] || [ $(ls $d/tokens 2>/dev/null | wc -l) -lt $N ]; then
     g=$(pick_gpu infer_$X); echo "INFER|$X|start|GPU $g|$(date +%H:%M:%S)"
-    CUDA_VISIBLE_DEVICES=$g $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --out $G/infer --subs sub-0001 --fmri_sub $S --list $(flist $X) --perceptive keep > $G/logs/infer_$X.log 2>&1
+    (cd $W/MinD-3D && CUDA_VISIBLE_DEVICES=$g $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --out $G/infer --subs sub-0001 --fmri_sub $S --list $(flist $X) --perceptive keep) > $G/logs/infer_$X.log 2>&1   # MinD-3D 안에서 띄움: infer_prism이 '.'에서 src를 찾음 (5090은 run/src 링크)
   fi
   acc=$(grep -oaE "범주 정확도 [0-9.]+" $G/logs/infer_$X.log | tail -1 | awk '{print $3}')
   echo "INFER|$X|$(ls $d/tokens 2>/dev/null | wc -l)/$N|범주 정확도 ${acc:-없음} (S-3 기록 $(fref $X))|$(date +%H:%M:%S)"
