@@ -97,6 +97,7 @@ p.add_argument('--region_w', type=int, default=0, choices=[0, 1])   # 11-20 (b):
 p.add_argument('--region_prior', default='')   # 11-20: prep_region_prior.py 출력 npz (영역별 공통성 사전값, train 물체만). 없으면 모든 영역 같은 가중에서 시작
 p.add_argument('--rw_lo', type=float, default=0.3); p.add_argument('--rw_hi', type=float, default=0.7)   # 11-20: 사전값을 옮길 초기 가중 범위 (사용자 승인: 0.3 ~ 0.7, 사전값은 방향만)
 p.add_argument('--lam_rw', type=float, default=0.01)   # 11-20: 피험자별 조정 d의 L2 (클수록 피험자 공통 가중에 묶임)
+p.add_argument('--bank_in', default='perc', choices=['perc', 'sv']); p.add_argument('--p9_init', default=''); p.add_argument('--p9_freeze', type=int, default=0, choices=[0, 1])   # 12-07 P-9: Bank 입력 = [Semantic 출력 ; Appearance 출력](sv) · 이 체크포인트에서 시작(bank_* 빼고) · Perceptive 단 + 디코더만 학습(FiLM 0에서 다시)
 p.add_argument('--bank', type=int, default=0, choices=[0, 1]); p.add_argument('--bank_c', type=int, default=32); p.add_argument('--bank_lam', type=float, default=0.9); p.add_argument('--bank_temp', type=int, default=0, choices=[0, 1])   # P-5b: 학습되는 온도 τ (처음 0.07, weight decay 없음)   # 11-28 P-5 Perceptive Bank (기준 객체 = train 전부)
 p.add_argument('--lam_app', type=float, default=0.0)   # 11-28 F-1: > 0이면 Statistic Regressor(prism.AppHead) + L_app 가중치
 p.add_argument('--app_in', default='all', choices=['all', 'v'])   # 11-29 F-3: Statistic Regressor 입력 (all = Mixed 1024, v = Variational 384)
@@ -215,7 +216,7 @@ if a.bank:
     BANK_K = len([k for k in (l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt'))) if k and os.path.exists(f'{a.tgt}/dino/{k.split("/")[1]}.npy')])
 else: BANK_K = 0
 model = Prism(enc, n_classes=len(SYN), n_subjects=len(SUBS), var_mode=a.var_mode, arch=a.arch, sem_clip=a.sem_clip, var_heads=a.var_heads,
-              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch)).to(dev)
+              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch)).to(dev)
 if a.sil_tmpl:                                                                       # 범주 평균 실루엣 = train(검증 물체 뺌) 물체의 영상 10프레임 평균 지도를 범주마다 평균
     _z = np.load(a.sil_tmpl); _M = {str(u): _z['sil'][i].astype(np.float32).mean(0) / 255.0 for i, u in enumerate(_z['uids'])}
     _ids = [l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt')) if l.strip()]; _by = {}
@@ -242,6 +243,24 @@ if a.calib_init:
     assert torch.equal(_c['lab'].long(), model.calib.lab.cpu()), '보정 파일의 영역 지도가 다름'
     model.calib.g.data.copy_(_c['g']); model.calib.b.data.copy_(_c['b']); model.calib.requires_grad_(False)
     print(f"[calib] 1단계 보정 불러와 고정: {a.calib_init} | bound {a.calib_bound:g} renorm {a.calib_renorm} | |g| {float(_c['g'].abs().mean()):.3f} |b| {float(_c['b'].abs().mean()):.3f} | 1단계 검증 {_c.get('summary', '')}", flush=True)
+P9_TRAIN = ('bank_lin.', 'bank_bn.', 'bank_t', 'subj_proj.', 'subj_cls.', 'film.', 'dec.', 'tok_out.', 'query', 'type_emb')   # P-9 학습 범위 (나머지 고정)
+if a.p9_init:   # P-9: 최종 인코더에서 시작. bank_* · sv_*는 새 입력이라 새로, FiLM은 0에서 다시
+    _sd = torch.load(a.p9_init, map_location='cpu', weights_only=False)['model']; _sd = {k: v for k, v in _sd.items() if not k.startswith(('bank_', 'sv_'))}
+    _r = model.load_state_dict(_sd, strict=False); _miss = [k for k in _r.missing_keys if not k.startswith(('encoders.', 'bank_', 'sv_'))]
+    assert not _miss and not _r.unexpected_keys, f'P-9 불러오기: 없음 {_miss[:5]} · 남음 {_r.unexpected_keys[:5]}'
+    with torch.no_grad(): torch.nn.init.zeros_(model.film.weight); torch.nn.init.zeros_(model.film.bias)
+    print(f'[P-9] {a.p9_init}에서 시작 (bank_* 새로, FiLM 0) · Bank 입력 {a.bank_in}', flush=True)
+if a.p9_freeze:
+    for n_, q in model.named_parameters(): q.requires_grad = n_.startswith(P9_TRAIN)
+    _FROZEN = [m for n_, m in model.named_children() if not n_.startswith(P9_TRAIN)]
+    _tr0 = model.train
+    def _train(mode=True):   # 고정 모듈은 늘 평가 모드 (BN 통계 · dropout 그대로)
+        _tr0(mode)
+        for m in _FROZEN: m.eval()
+        return model
+    model.train = _train
+    P9SUM = lambda: float(sum(q.detach().double().abs().sum() for n_, q in model.named_parameters() if not n_.startswith(P9_TRAIN)))
+    _p9s0 = P9SUM(); print(f'[P-9] 학습 {sum(q.numel() for q in model.parameters() if q.requires_grad) / 1e6:.1f}M · 고정 가중치 절댓값 합 {_p9s0:.6f}', flush=True)
 params = [q for q in model.parameters() if q.requires_grad]
 rw_params = [q for n_, q in model.named_parameters() if n_.startswith('rw.')]   # 11-20: 영역 가중은 weight decay 없이 (사전값이 decay로 지워지지 않게, 피험자별 조정은 lam_rw로 묶음)
 if rw_params:
@@ -299,7 +318,7 @@ if a.resume and os.path.exists(latest):
     ck = torch.load(latest, map_location='cpu'); check_load(model, ck['model'])   # 구조 옵션이 다르면 멈춤
     opt.load_state_dict(ck['opt']); sched.load_state_dict(ck['sched']); step = ck['step']; print('resumed', step, flush=True)
     if disc is not None and 'disc' in ck: disc.load_state_dict(ck['disc']); d_opt.load_state_dict(ck['d_opt'])
-if a.feat_norm and step == 0:                                                        # 학습 물체(검증 물체 뺀 것)로 인코더 출력 평균 · 표준편차 (프레임 2~7 각각을 표본으로)
+if a.feat_norm and step == 0 and not a.p9_init:                                                        # 학습 물체(검증 물체 뺀 것)로 인코더 출력 평균 · 표준편차 (프레임 2~7 각각을 표본으로)
     with torch.no_grad():
         for si in range(len(SUBS)):
             ks = [k for s_, k in train_set.items if s_ == si]; n = 0; s1 = torch.zeros(257, 1024, device=dev, dtype=torch.float64); s2 = torch.zeros_like(s1)
@@ -313,6 +332,16 @@ if a.feat_norm and step == 0:                                                   
 if a.bank and step == 0:                                                             # P-5 Bank 시작: 원문 '첫 관측에서 초기화, 모두 찬 뒤 사용'을 학습 앞으로 모음 — (피험자, 기준 객체) 전부를 처음 파라미터로 한 번 통과
     assert max(OBJ[k] for _, k in train_set.items) == BANK_K - 1, 'train 물체 번호가 Bank 순서와 다름'
     model.train(); _t = time.time()
+    if a.bank_in == 'sv':   # P-9: Bank 입력 [sem_vec ; var_vec]의 피험자별 평균 · 표준편차 (train 물체)
+        with torch.no_grad():
+            for si in range(len(SUBS)):
+                ks = [k for s_, k in train_set.items if s_ == si]; R_ = []
+                for i in range(0, len(ks), 16):
+                    x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, SUBS[si], 'npy_data', k + '.npy')).astype(np.float32)[FRAMES] for k in ks[i:i + 16]])).to(dev)
+                    fi = torch.tensor(FRAMES, device=dev).expand(len(x), -1)
+                    with torch.autocast('cuda', dtype=torch.bfloat16): R_.append(model(x, fi, torch.full((len(x),), si, dtype=torch.long, device=dev), bank_init=True)['sv_raw'].float())
+                R_ = torch.cat(R_); model.sv_mu[si] = R_.mean(0); model.sv_sd[si] = R_.std(0) + 1e-6
+        print(f'[P-9] Bank 입력 표준화 통계 · 평균 |mu| {float(model.sv_mu.abs().mean()):.3f} · 평균 sd {float(model.sv_sd.mean()):.3f}', flush=True)
     with torch.no_grad():
         for si in range(len(SUBS)):
             ks = [k for s_, k in train_set.items if s_ == si]
@@ -471,4 +500,5 @@ if rw_params:                                                                   
     try:
         from dump_region_w import dump; dump(f'{a.out_dir}/model_final.pt')
     except Exception as e: print('[region_w] 저장 실패:', e, flush=True)
+if a.p9_freeze: _p9s1 = P9SUM(); print(f'[P-9] 고정 가중치 절댓값 합 시작 {_p9s0:.6f} → 끝 {_p9s1:.6f} ({"같음" if _p9s0 == _p9s1 else "다름!"})', flush=True)
 print(f'TRAIN_DONE step {step} {time.time() - t0:.0f}s', flush=True)
