@@ -52,6 +52,7 @@ p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러
 #     d_img = 평균_i [v_img(x_t, t, c⁺_i) − v_img(x_t, t, c⁻_i)], v_img = 이미지판(image-large) 외형 flow, c = dino 모드와 같은 전처리(흰 배경 문턱값 alpha) + get_cond
 #     → v = v_CFG(텍스트판) + α · s · d_img (이미지판 · 텍스트판 v를 섞는 것은 원 논문에 없는 조합 — 두 판의 SLat 정규화 · 디코더가 같은 것은 시작할 때 확인)
 #   STEER_NORM_LOG=<jsonl>: 스텝 · 갈래마다 ‖차이‖(α · s 곱하기 전) 기록 (V-18b 짧은 확인: ‖d_img‖ / ‖d_text‖ 비)
+p.add_argument('--save_occ', type=int, default=0)   # gen (12-07 G-11): 1이면 1단계 구조 점유도 <out>/<이름>/occ.npy로 저장. --pred 토큰이 [N, 1374, 1024](N > 1)면 형상 단계 다중 이미지(stochastic)
 p.add_argument('--gen_names', default='')   # gen: 이 목록(줄마다 이름)의 것만 생성
 p.add_argument('--pool', type=int, default=0)   # dino: 1이면 토큰 [1374, 1024] 대신 token_util.pool 요약 [54, 1024]만 저장 (V 시점 특징 정답용, 11-09)
 p.add_argument('--thr', type=int, default=235)   # dino: 물체 알파 문턱값 min(RGB) < thr (11-28 V-8 ㉣: 16×16 흐릿한 그림은 물체가 옅어 245)
@@ -220,7 +221,7 @@ def set_steer(name):
 
 
 def make_cond(c):
-    return {'cond': c, 'neg_cond': torch.zeros_like(c)}      # TRELLIS get_cond와 같은 형식 (neg_cond = 0)
+    return {'cond': c, 'neg_cond': torch.zeros_like(c[:1])}   # c [N, 1374, 1024]: N = 1 종전 그대로, N > 1 = G-11 다중 이미지(neg_cond는 한 장, TRELLIS run_multi_image와 같음)      # TRELLIS get_cond와 같은 형식 (neg_cond = 0)
 
 
 def sdedit(slat0, cond2, t0):   # 정규화 공간에서 t0까지 노이즈 → cond2로 t0 → 0 Euler (TRELLIS sampler 그대로)
@@ -239,6 +240,9 @@ def generate(cond, cond2, z=None):
     if z is not None:   # TRELLIS sample_sparse_structure의 마지막 줄과 같은 식
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z) > a.ss_thr)[:, [0, 2, 3, 4]].int()
         if len(coords) == 0: return None   # 빈 형상 (prior 생성 z) → 호출한 쪽에서 건너뜀
+    elif a.ss_thr == 0 and cond['cond'].shape[0] > 1:   # 12-07 G-11: 토큰 [N, 1374, 1024] → 형상 단계만 TRELLIS run_multi_image 기본(stochastic: step k에 그림 k mod N)
+        with pipe.inject_sampler_multi_image('sparse_structure_sampler', cond['cond'].shape[0], pipe.sparse_structure_sampler_params['steps'], mode='stochastic'):
+            coords = pipe.sample_sparse_structure(cond, 1)
     elif a.ss_thr == 0:
         coords = pipe.sample_sparse_structure(cond, 1)
     else:   # G-5: TRELLIS sample_sparse_structure와 같은 식(CPU noise → device, 같은 sampler · params), 마지막 문턱만 a.ss_thr
@@ -246,6 +250,7 @@ def generate(cond, cond2, z=None):
         noise_ = torch.randn(1, fm_.in_channels, r_, r_, r_).to(pipe.device)
         z_ = pipe.sparse_structure_sampler.sample(fm_, noise_, **cond, **pipe.sparse_structure_sampler_params, verbose=False).samples
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z_) > a.ss_thr)[:, [0, 2, 3, 4]].int()
+    CUR['coords'] = coords
     if TP is not None:
         slat = TP.sample_slat(mix_cond(CUR['name']) or TP.get_cond([cond2]), coords)   # cond2 = 문장 (A-7 --slat_mix면 두 문장 임베딩 보간)
     elif a.slat_pred and a.slat_t0 < 1:
@@ -256,7 +261,7 @@ def generate(cond, cond2, z=None):
 
 
 def load_conds(name):   # (형상 조건, 외형 조건). --slat_pred 없으면 같은 것, 외형 토큰이 없으면 None
-    ld = lambda f: make_cond(torch.from_numpy(np.load(f)).float().cuda()[None])
+    ld = lambda f: make_cond((lambda t: t if t.ndim == 3 else t[None])(torch.from_numpy(np.load(f)).float().cuda()))   # [1374, 1024] → [1, …] 종전, [N, 1374, 1024]는 그대로 (G-11)
     c1 = ld(f'{a.pred}/{name}.npy')
     if a.slat_text: return c1, PROMPT.get(name)
     if not a.slat_pred: return c1, c1
@@ -386,6 +391,9 @@ else:
         os.makedirs(od, exist_ok=True)
         glb = postprocessing_utils.to_glb(outs['gaussian'][0], outs['mesh'][0], simplify=0.95, texture_size=1024, verbose=False)
         glb.export(f'{od}/{name}.glb')
+        if a.save_occ and CUR.get('coords') is not None:   # G-11: 1단계 구조 점유 64³ (TRELLIS 좌표 그대로) → <od>/occ.npy (np.packbits)
+            _o = np.zeros((64, 64, 64), bool); _c = CUR['coords'][:, 1:].cpu().numpy(); _o[_c[:, 0], _c[:, 1], _c[:, 2]] = True
+            np.save(f'{od}/occ.npy', np.packbits(_o.reshape(-1)))
         if a.ss_z:
             snap = render_utils.render_snapshot(outs['gaussian'][0], resolution=384, bg_color=(1, 1, 1), verbose=False)['color']
             Image.fromarray(np.concatenate([np.asarray(s) for s in snap[:2]], 1).astype(np.uint8)).save(f'{od}/{name}_snap.png')
