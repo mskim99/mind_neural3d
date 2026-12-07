@@ -97,6 +97,7 @@ p.add_argument('--region_w', type=int, default=0, choices=[0, 1])   # 11-20 (b):
 p.add_argument('--region_prior', default='')   # 11-20: prep_region_prior.py 출력 npz (영역별 공통성 사전값, train 물체만). 없으면 모든 영역 같은 가중에서 시작
 p.add_argument('--rw_lo', type=float, default=0.3); p.add_argument('--rw_hi', type=float, default=0.7)   # 11-20: 사전값을 옮길 초기 가중 범위 (사용자 승인: 0.3 ~ 0.7, 사전값은 방향만)
 p.add_argument('--lam_rw', type=float, default=0.01)   # 11-20: 피험자별 조정 d의 L2 (클수록 피험자 공통 가중에 묶임)
+p.add_argument('--tok_views', type=int, default=1); p.add_argument('--tok_dir', default=''); p.add_argument('--tok_view_sample', type=int, default=0, choices=[0, 1]); p.add_argument('--g12_init', default='')   # 12-07 G-12: 정답 토큰 = <tok_dir>/v2 ~ v7/<uid>.npy 6뷰(영상 프레임 38 ~ 134) · 뷰 번호 임베딩 · 1이면 표본마다 뷰 하나를 뽑음(0 = 6뷰 전부의 손실 평균) · 이 체크포인트 전체에서 시작해 디코더 · 출력층 · query · type_emb · 뷰 임베딩만 학습. 기본 = 종전
 p.add_argument('--bank_in', default='perc', choices=['perc', 'sv']); p.add_argument('--p9_init', default=''); p.add_argument('--p9_freeze', type=int, default=0, choices=[0, 1])   # 12-07 P-9: Bank 입력 = [Semantic 출력 ; Appearance 출력](sv) · 이 체크포인트에서 시작(bank_* 빼고) · Perceptive 단 + 디코더만 학습(FiLM 0에서 다시)
 p.add_argument('--bank', type=int, default=0, choices=[0, 1]); p.add_argument('--bank_c', type=int, default=32); p.add_argument('--bank_lam', type=float, default=0.9); p.add_argument('--bank_temp', type=int, default=0, choices=[0, 1])   # P-5b: 학습되는 온도 τ (처음 0.07, weight decay 없음)   # 11-28 P-5 Perceptive Bank (기준 객체 = train 전부)
 p.add_argument('--lam_app', type=float, default=0.0)   # 11-28 F-1: > 0이면 Statistic Regressor(prism.AppHead) + L_app 가중치
@@ -154,6 +155,12 @@ def ratio_target(uid):
     return np.array(ext, np.float32), True
 
 
+def tok_target(uid):   # G-12: 6뷰 정답 [V, 1374, 1024], tok_view_sample이면 표본마다 뷰 하나 [1374, 1024] + view_idx
+    if a.tok_view_sample:
+        j = int(np.random.randint(a.tok_views)); return {'cond_tokens': torch.from_numpy(np.load(f'{a.tok_dir}/v{j + 2}/{uid}.npy')), 'view_idx': j}
+    return {'cond_tokens': torch.from_numpy(np.stack([np.load(f'{a.tok_dir}/v{j + 2}/{uid}.npy') for j in range(a.tok_views)]))}
+
+
 OBJ = {}   # 물체 이름 → 번호 (일치 손실의 짝 찾기용, ShapeSet이 작업자를 띄우기 전에 채움)
 
 
@@ -162,7 +169,7 @@ def load_item(si, k):
     x = np.load(os.path.join(a.data_root, SUBS[si], 'npy_data', k + '.npy')).astype(np.float32)[FRAMES]
     t = np.load(f'{a.tgt}/targets/{uid}.npz'); vf = [min(191, round(19.2 * f)) for f in FRAMES]
     return {'fmri': torch.from_numpy(x), 'frame_idx': torch.tensor(FRAMES), 'cls': SYN.index(syn), 'subj': si, 'obj': OBJ[k],
-            'cond_tokens': torch.from_numpy(np.load(f'{a.tgt}/dino/{uid}.npy')),
+            **(tok_target(uid) if a.tok_views > 1 else {'cond_tokens': torch.from_numpy(np.load(f'{a.tgt}/dino/{uid}.npy'))}),
             'center': torch.from_numpy(np.stack([t['cx'][vf], t['cy'][vf]], -1)), 'scale': torch.from_numpy(t['scale'][vf]),
             'rot': torch.from_numpy(np.stack([rot_target(float(t['az_deg'][j])) for j in vf])), 'name': k,
             **(lambda r: {'ratio': torch.from_numpy(r[0]), 'ratio_ok': r[1]})(ratio_target(uid) if a.var_heads == 'sr' else (np.zeros(3, np.float32), False)),
@@ -216,7 +223,7 @@ if a.bank:
     BANK_K = len([k for k in (l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt'))) if k and os.path.exists(f'{a.tgt}/dino/{k.split("/")[1]}.npy')])
 else: BANK_K = 0
 model = Prism(enc, n_classes=len(SYN), n_subjects=len(SUBS), var_mode=a.var_mode, arch=a.arch, sem_clip=a.sem_clip, var_heads=a.var_heads,
-              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch)).to(dev)
+              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch), n_views=a.tok_views).to(dev)
 if a.sil_tmpl:                                                                       # 범주 평균 실루엣 = train(검증 물체 뺌) 물체의 영상 10프레임 평균 지도를 범주마다 평균
     _z = np.load(a.sil_tmpl); _M = {str(u): _z['sil'][i].astype(np.float32).mean(0) / 255.0 for i, u in enumerate(_z['uids'])}
     _ids = [l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt')) if l.strip()]; _by = {}
@@ -261,6 +268,22 @@ if a.p9_freeze:
     model.train = _train
     P9SUM = lambda: float(sum(q.detach().double().abs().sum() for n_, q in model.named_parameters() if not n_.startswith(P9_TRAIN)))
     _p9s0 = P9SUM(); print(f'[P-9] 학습 {sum(q.numel() for q in model.parameters() if q.requires_grad) / 1e6:.1f}M · 고정 가중치 절댓값 합 {_p9s0:.6f}', flush=True)
+G12_TRAIN = ('dec.', 'tok_out.', 'query', 'type_emb', 'view_emb')   # G-12 학습 범위 (Transformer Decoder · 출력층 + 뷰 임베딩, 나머지 P-9 그대로 고정)
+if a.g12_init:
+    assert not a.p9_init and not a.p9_freeze, '--g12_init은 --p9_init · --p9_freeze 없이'
+    _r = model.load_state_dict(torch.load(a.g12_init, map_location='cpu', weights_only=False)['model'], strict=False)
+    _miss = [k for k in _r.missing_keys if not k.startswith('encoders.') and k != 'view_emb']
+    assert not _miss and not _r.unexpected_keys, f'G-12 불러오기: 없음 {_miss[:5]} · 남음 {_r.unexpected_keys[:5]}'
+    for n_, q in model.named_parameters(): q.requires_grad = n_.startswith(G12_TRAIN)
+    _FROZEN = [m for n_, m in model.named_children() if not n_.startswith(G12_TRAIN)]
+    _tr0 = model.train
+    def _train(mode=True):   # 고정 모듈은 늘 평가 모드
+        _tr0(mode)
+        for m in _FROZEN: m.eval()
+        return model
+    model.train = _train
+    P9SUM = lambda: float(sum(q.detach().double().abs().sum() for n_, q in model.named_parameters() if not n_.startswith(G12_TRAIN)))
+    _p9s0 = P9SUM(); print(f'[G-12] {a.g12_init}에서 시작 · 학습 {sum(q.numel() for q in model.parameters() if q.requires_grad) / 1e6:.1f}M · 고정 가중치 절댓값 합 {_p9s0:.6f} · 정답 {a.tok_views}뷰 {a.tok_dir} (뷰 하나씩 {a.tok_view_sample})', flush=True)
 params = [q for q in model.parameters() if q.requires_grad]
 rw_params = [q for n_, q in model.named_parameters() if n_.startswith('rw.')]   # 11-20: 영역 가중은 weight decay 없이 (사전값이 decay로 지워지지 않게, 피험자별 조정은 lam_rw로 묶음)
 if rw_params:
@@ -318,7 +341,7 @@ if a.resume and os.path.exists(latest):
     ck = torch.load(latest, map_location='cpu'); check_load(model, ck['model'])   # 구조 옵션이 다르면 멈춤
     opt.load_state_dict(ck['opt']); sched.load_state_dict(ck['sched']); step = ck['step']; print('resumed', step, flush=True)
     if disc is not None and 'disc' in ck: disc.load_state_dict(ck['disc']); d_opt.load_state_dict(ck['d_opt'])
-if a.feat_norm and step == 0 and not a.p9_init:                                                        # 학습 물체(검증 물체 뺀 것)로 인코더 출력 평균 · 표준편차 (프레임 2~7 각각을 표본으로)
+if a.feat_norm and step == 0 and not a.p9_init and not a.g12_init:                                                        # 학습 물체(검증 물체 뺀 것)로 인코더 출력 평균 · 표준편차 (프레임 2~7 각각을 표본으로)
     with torch.no_grad():
         for si in range(len(SUBS)):
             ks = [k for s_, k in train_set.items if s_ == si]; n = 0; s1 = torch.zeros(257, 1024, device=dev, dtype=torch.float64); s2 = torch.zeros_like(s1)
@@ -416,7 +439,7 @@ def validate(loader=None, tag='val'):
     for b in loader:
         b = to_dev(b)
         with torch.autocast('cuda', dtype=torch.bfloat16):
-            out = model(b['fmri'], b['frame_idx'], b['subj'], sil=b.get('osil'))
+            out = model(b['fmri'], b['frame_idx'], b['subj'], sil=b.get('osil'), view_idx=b.get('view_idx'))
         L = prism_losses(out, b)
         if a.bank: L['w_ent'], L['w_max'], L['r_mean'], L['tau'] = out['bank_w_ent'], out['bank_w_max'], out['bank_r_mean'], out['bank_tau']
         if a.lam_nce > 0 and len(b['cls']) > 1: L['tok_nce'], L['tok_nce_acc'] = tok_nce(out, b)
@@ -467,7 +490,7 @@ while not done:
         model.grl_lam = a.lam_vadv * (2 / (1 + math.exp(-10 * step / a.max_step)) - 1)
         if a.aug_noise > 0 or a.aug_mask > 0: b['fmri'] = augment(b['fmri'])
         with torch.autocast('cuda', dtype=torch.bfloat16):
-            out = model(b['fmri'], b['frame_idx'], b['subj'], sil=b.get('osil'), bank_idx=b['obj'] if a.bank else None)
+            out = model(b['fmri'], b['frame_idx'], b['subj'], sil=b.get('osil'), bank_idx=b['obj'] if a.bank else None, view_idx=b.get('view_idx'))
         L = prism_losses(out, b); prem_losses(out, b, L, PAIRED)
         if a.bank: L['w_ent'], L['w_max'], L['r_mean'], L['tau'] = out['bank_w_ent'].detach(), out['bank_w_max'].detach(), out['bank_r_mean'].detach(), out['bank_tau']
         if a.lam_nce > 0: L['tok_nce'], L['tok_nce_acc'] = tok_nce(out, b)
@@ -500,5 +523,5 @@ if rw_params:                                                                   
     try:
         from dump_region_w import dump; dump(f'{a.out_dir}/model_final.pt')
     except Exception as e: print('[region_w] 저장 실패:', e, flush=True)
-if a.p9_freeze: _p9s1 = P9SUM(); print(f'[P-9] 고정 가중치 절댓값 합 시작 {_p9s0:.6f} → 끝 {_p9s1:.6f} ({"같음" if _p9s0 == _p9s1 else "다름!"})', flush=True)
+if a.p9_freeze or a.g12_init: _p9s1 = P9SUM(); print(f'[P-9] 고정 가중치 절댓값 합 시작 {_p9s0:.6f} → 끝 {_p9s1:.6f} ({"같음" if _p9s0 == _p9s1 else "다름!"})', flush=True)
 print(f'TRAIN_DONE step {step} {time.time() - t0:.0f}s', flush=True)

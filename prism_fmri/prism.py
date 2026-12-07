@@ -240,7 +240,7 @@ class Prism(nn.Module):
     """encoder: 피험자별 fMRI ViT 리스트 (n_subjects개, 고정). ViT · Semantic · Variational은 피험자마다 따로 (각자 자기 피험자 데이터로만 학습).
     공유: Temporal Stem · SV Encoder · Perceptive(Subject Projector · 피험자 분류 · FiLM) · Transformer Decoder."""
     def __init__(self, encoder, n_classes, n_subjects, d=1024, splits=(384, 384, 256), dc=768, n_query=1374, dec_layers=2, n_frames=10,
-                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, bank_in='perc', bank_in_dim=1152, app_in='all', sem_pool='attn', sem_block=0, v_patch=True):
+                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, bank_in='perc', bank_in_dim=1152, app_in='all', sem_pool='attn', sem_block=0, v_patch=True, n_views=1):
         super().__init__()
         assert mem in ('cat', 'branch'); self.mem = mem; self.v_center = bool(v_center) and mem == 'branch'   # 11-13 새 구조 (맨 위 설명)
         assert mem == 'cat' or sem_clip == 'front', 'mem branch는 sem_clip front에서만'
@@ -355,6 +355,8 @@ class Prism(nn.Module):
         # 재구성 (TRELLIS 조건 토큰, 공유)
         self.time_emb = nn.Embedding(n_frames, dc)
         self.query = nn.Parameter(torch.randn(1, n_query, dc) * 0.02)
+        self.n_views = int(n_views)   # 12-07 G-12: > 1이면 조건 토큰을 뷰마다 냄 — learned query에 뷰 번호 임베딩(0 초기화)을 더해 같은 메모리로 디코더를 뷰 수만큼 돌림 → [B, V, 1374, 1024]. 1 = 종전 그대로
+        if self.n_views > 1: self.view_emb = nn.Parameter(torch.zeros(self.n_views, dc))
         if mem == 'branch':
             self.type_emb = nn.Parameter(torch.zeros(4, dc))             # Semantic / Variational head 토큰 / patch 토큰 / (v_center) 변화량 토큰
             self.v_patch = bool(v_patch)                                    # 12-01 S-2: False면 Variational patch 토큰 · V cross-attention 없음 (디코더 메모리 = Semantic만, V 조각은 Statistic Regressor만)
@@ -469,7 +471,7 @@ class Prism(nn.Module):
             order = torch.cat(order); inv = torch.empty_like(order); inv[order] = torch.arange(len(order), device=order.device)
             return torch.cat(outs)[inv]
 
-    def forward(self, fmri, frame_idx, subj=None, perceptive_override=None, sem_override=None, var_override=None, sil=None, bank_idx=None, bank_init=False):
+    def forward(self, fmri, frame_idx, subj=None, perceptive_override=None, sem_override=None, var_override=None, sil=None, bank_idx=None, bank_init=False, view_idx=None):   # view_idx [B]: G-12 학습에서 표본마다 뷰 하나만 (None이면 n_views 전부)
         """fmri [B, T, 256, 256], frame_idx [B, T] (fMRI 프레임 번호, 0~9), subj [B] 피험자 번호 (없으면 0).
         perceptive_override: 평가 때 Perceptive 벡터를 바꿔 끼우기 ('mean' → 배치 평균 = 사실상 버리기, 텐서 → 그 값).
         sem_override · var_override (11-12 판정 2): 디코더에 들어가는 Semantic Features [B, 256, dc] · Variational Features [B, T, dc]를 바꿔 끼우기
@@ -608,8 +610,16 @@ class Prism(nn.Module):
                 if mv is not None: mv = mv * (1 + gamma[:, None]) + beta[:, None]
             x = self.query.expand(B, -1, -1)
             vb = vbias if hasattr(self, 'rw') and var_override is None else None
+            V = self.n_views if (self.n_views > 1 and view_idx is None) else 1
+            if self.n_views > 1:   # G-12: 뷰 번호 임베딩 (뷰 전부 = 메모리를 V번 되풀이, 표본마다 하나 = 그 뷰 임베딩만)
+                assert not self.v_res, 'n_views > 1은 v_res 0에서만'
+                if V > 1:
+                    x = (self.query + self.view_emb[:, None]).repeat(B, 1, 1)   # [B·V, Q, dc], 순서 (b0 v0 … v5, b1 …)
+                    ms = ms.repeat_interleave(V, 0); mv = mv.repeat_interleave(V, 0) if mv is not None else None; vb = vb.repeat_interleave(V, 0) if vb is not None else None
+                else: x = x + self.view_emb[view_idx][:, None]
             for l in self.dec: x = l(x, ms, mv, vb)
             out['cond_tokens'] = self.tok_out(x)                                     # [B, 1374, 1024]
+            if V > 1: out['cond_tokens'] = out['cond_tokens'].unflatten(0, (B, V))   # G-12: [B, V, 1374, 1024]
             if self.v_res: out['cond_tokens'] = out['cond_tokens'] + self._res_tokens(out)
             return out
         # 재구성 (공유): [Semantic ; Variational] Features (Perceptive FiLM 보정) → 조건 토큰
@@ -652,7 +662,7 @@ def build_from_ckpt(ck, repo):
                   calib=bool(int(args.get('calib', 0) or 0)), shared_sv=bool(int(args.get('shared_sv', 0) or 0)),
                   calib_bound=float(args.get('calib_bound', 0) or 0), calib_renorm=bool(int(args.get('calib_renorm', 0) or 0)), oracle_sil=bool(args.get('oracle_sil', '') or ''), sil_tmpl=bool(args.get('sil_tmpl', '') or ''), lin_norm=bool(int(args.get('lin_norm', 0) or 0)), csr_drop=args.get('csr_drop', '') or '', no_frame_emb=bool(int(args.get('no_frame_emb', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
-                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), bank_in=args.get('bank_in', 'perc') or 'perc', app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))))
+                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), bank_in=args.get('bank_in', 'perc') or 'perc', app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))), n_views=int(args.get('tok_views', 1) or 1))
     check_load(model, ck['model'])
     return model
 
