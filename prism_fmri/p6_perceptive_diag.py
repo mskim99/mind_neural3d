@@ -33,11 +33,12 @@ CTX = {'tau': None, 'rec': None, 'check': True}
 orig_bank = model._bank
 def bank_wrap(pp, subj, bank_idx):
     cn = lambda x: F.normalize(x - x.mean(-1, keepdim=True), dim=-1)
-    hc = model.bank_cur(pp)
+    hc = model.bank_cur(pp, subj)   # 12-07 P-9: 'sv' 입력은 피험자 통계가 필요
     with torch.autocast('cuda', enabled=False):
         q = cn(hc); U = cn(model.bank_h.float()); S_, K, D = U.shape; B = q.shape[0]
         r = (q @ U.reshape(S_ * K, D).t()).view(B, S_, K)[torch.arange(B, device=q.device), subj]
-        w = torch.softmax(r / CTX['tau'] if CTX['tau'] else r, -1)
+        t0_ = model.bank_t.exp().clamp(0.01, 1.0) if hasattr(model, 'bank_t') else None; tt_ = CTX['tau'] or t0_   # P-9: 학습된 온도가 있으면 그것이 기본
+        w = torch.softmax(r / tt_ if tt_ is not None else r, -1)
         A_ = torch.einsum('bk,skd->bsd', w, U); Sv = torch.einsum('bsd,skd->bsk', A_, U)
         mine = Sv[torch.arange(B, device=q.device), subj]; pv = mine - (Sv.sum(1) - mine) / (S_ - 1)
         ent = -(w * torch.log(w.clamp_min(1e-30))).sum(-1)
@@ -82,6 +83,14 @@ print(f'[base] test 끝 {time.time() - T0:.0f}s', flush=True)
 trn = [run(tr_sel, si) for si in range(S)]
 print(f'[base] train 끝 {time.time() - T0:.0f}s', flush=True)
 acc = [float((b['cls'].numpy() == test_cat).mean()) for b in base]; R['sem_acc'] = acc
+TL = []   # 12-07 P-9: 조건 토큰 vs 정답 DINO 토큰 (학습 손실과 같은 MSE · 1 − cos, 토큰마다)
+for si, b in enumerate(base):
+    y = torch.from_numpy(np.stack([np.load(f'{TGT}/dino/{k.split("/")[1]}.npy') for k in test_ids])).float(); x = b['tok'].float()
+    TL.append({'mse': float(((x - y) ** 2).mean()), 'one_minus_cos': float((1 - F.cosine_similarity(x, y, dim=-1)).mean())})
+R['tok_loss'] = TL; R['tau_trained'] = float(model.bank_t.exp().clamp(0.01, 1.0)) if hasattr(model, 'bank_t') else None
+W0 = torch.stack([b['w'] for b in base]); R['w_actual'] = {'w_ent': float(-(W0 * W0.clamp_min(1e-30).log()).sum(-1).mean()), 'w_max': float(W0.max(-1).values.mean()),
+    'w_cat': [float((b['w'] * torch.from_numpy(bank_cat[None] == test_cat[:, None]).float()).sum(-1).mean()) for b in base]}
+print('TOKLOSS', TL, 'tau', R['tau_trained'], 'w', {k: (v if not isinstance(v, list) else round(float(np.mean(v)), 4)) for k, v in R['w_actual'].items()}, flush=True)
 
 # ── A2 r 분포 · A3 category 일치
 def rstats(r):
