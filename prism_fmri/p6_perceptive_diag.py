@@ -31,19 +31,20 @@ print('A1', R['A1'], flush=True)
 # ── 감싸기: _bank (온도 · 기록), subj_proj (z_B 바꿔 끼우기), film (γ · β 기록)
 CTX = {'tau': None, 'rec': None, 'check': True}
 orig_bank = model._bank
-def bank_wrap(pp, subj, bank_idx):
+def bank_wrap(pp, subj, bank_idx, sm=None):   # 12-07 P-10: sm = 고르기 Bank 입력(Semantic 출력)이면 r만 그 공간에서
     cn = lambda x: F.normalize(x - x.mean(-1, keepdim=True), dim=-1)
     hc = model.bank_cur(pp, subj)   # 12-07 P-9: 'sv' 입력은 피험자 통계가 필요
     with torch.autocast('cuda', enabled=False):
         q = cn(hc); U = cn(model.bank_h.float()); S_, K, D = U.shape; B = q.shape[0]
-        r = (q @ U.reshape(S_ * K, D).t()).view(B, S_, K)[torch.arange(B, device=q.device), subj]
+        if sm is None: r = (q @ U.reshape(S_ * K, D).t()).view(B, S_, K)[torch.arange(B, device=q.device), subj]
+        else: qm = cn(model.match_cur(sm, subj)); Um = cn(model.match_h.float()); r = (qm @ Um.reshape(S_ * K, -1).t()).view(B, S_, K)[torch.arange(B, device=q.device), subj]
         t0_ = model.bank_t.exp().clamp(0.01, 1.0) if hasattr(model, 'bank_t') else None; tt_ = CTX['tau'] or t0_   # P-9: 학습된 온도가 있으면 그것이 기본
         w = torch.softmax(r / tt_ if tt_ is not None else r, -1)
         A_ = torch.einsum('bk,skd->bsd', w, U); Sv = torch.einsum('bsd,skd->bsk', A_, U)
         mine = Sv[torch.arange(B, device=q.device), subj]; pv = mine - (Sv.sum(1) - mine) / (S_ - 1)
         ent = -(w * torch.log(w.clamp_min(1e-30))).sum(-1)
     if CTX['check']:
-        pv0 = orig_bank(pp, subj, bank_idx)[0]; err = float((pv - pv0).abs().max() / pv0.abs().max())
+        pv0 = orig_bank(pp, subj, bank_idx, sm)[0]; err = float((pv - pv0).abs().max() / pv0.abs().max())
         print(f'[check] 감싼 _bank vs 원래 _bank 최대 상대 차 {err:.2e}', flush=True); assert err < 1e-5; CTX['check'] = False
     if CTX['rec'] is not None: CTX['rec'].append({'r': r.cpu(), 'w': w.cpu(), 'mine': mine.cpu(), 'pv': pv.cpu()})
     return pv, {'bank_w_ent_b': ent, 'bank_w_max_b': w.max(-1).values}
