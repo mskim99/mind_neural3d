@@ -1,7 +1,7 @@
 # G-10 ⓪ (12-07 총괄 인계, 사용자 확인 16:52): GT 64³ 점유에서 실내를 빼고 겉면만 남긴 정답 만들기 (학습 없음)
 #  1) 닫기: 점유를 --close 번 닫기 연산(6-이웃 구조, 가장자리 여유 두고) → 창 · 틈을 메움
 #  2) 바깥 = 닫은 점유의 빈 칸 중 격자 가장자리와 6-이웃으로 이어진 칸 (flood fill)
-#  3) 겉면 정답 = 닫은 점유 중 바깥 빈 칸에 6-이웃으로 닿는 칸 (한 칸 두께 껍데기, 창은 메워진 채)
+#  3) 겉면 정답 = 원래 점유 중 바깥에서 --band 칸 안 (벽 두께 유지, 깊은 실내만 뺌). 12-07 17:1x 고침: 처음의 '한 칸 껍데기(닫은 점유)'는 2단계에서 구멍투성이(차 8/8)라 버림
 #  4) 실내 비율 = 원래 점유 중 바깥에서 --band 칸 넘게 떨어진 칸의 비율 (벽 두께 몫을 빼려고 band 2)
 #  출력 <out>/voxels/<uid>.npy (원본과 같은 packbits 형식 · 같은 축) → v4_train.py encz --tgt <out> 로 형상 잠재, <out>/surface_stats.json
 # 사용 (meshgen venv): python g10_surface.py --vox <shape_targets/voxels> --ann <annotations> --out <prism_g10/tgt_surf>
@@ -19,9 +19,8 @@ for f in sorted(glob.glob(f'{a.vox}/*.npy')):
     u = os.path.basename(f)[:-4]; occ = np.unpackbits(np.load(f))[: 64 ** 3].reshape(64, 64, 64).astype(bool)
     big = np.pad(occ, P); cl = ndimage.binary_closing(big, S6, iterations=a.close) | big if a.close else big
     lab, _ = ndimage.label(~cl, S6); ext = np.isin(lab, np.unique(np.concatenate([lab[0].ravel(), lab[-1].ravel(), lab[:, 0].ravel(), lab[:, -1].ravel(), lab[:, :, 0].ravel(), lab[:, :, -1].ravel()])))
-    ext &= ~cl; shell = cl & ndimage.binary_dilation(ext, S6)
-    near = ndimage.binary_dilation(ext, S6, iterations=a.band)
-    shell = shell[P:-P, P:-P, P:-P]; near = near[P:-P, P:-P, P:-P]
+    ext &= ~cl; near = ndimage.binary_dilation(ext, S6, iterations=a.band)[P:-P, P:-P, P:-P]
+    shell = occ & near
     np.save(f'{a.out}/voxels/{u}.npy', np.packbits(shell.ravel()))
     n = int(occ.sum()); ST[u] = {'cat': CAT.get(u, ('?', '?'))[0], 'split': CAT.get(u, ('?', '?'))[1], 'n_occ': n, 'n_shell': int(shell.sum()),
                                  'interior_ratio': float((occ & ~near).sum() / max(n, 1)), 'shell_from_orig': float((shell & occ).sum() / max(int(shell.sum()), 1))}
