@@ -240,7 +240,7 @@ class Prism(nn.Module):
     """encoder: 피험자별 fMRI ViT 리스트 (n_subjects개, 고정). ViT · Semantic · Variational은 피험자마다 따로 (각자 자기 피험자 데이터로만 학습).
     공유: Temporal Stem · SV Encoder · Perceptive(Subject Projector · 피험자 분류 · FiLM) · Transformer Decoder."""
     def __init__(self, encoder, n_classes, n_subjects, d=1024, splits=(384, 384, 256), dc=768, n_query=1374, dec_layers=2, n_frames=10,
-                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, bank_in='perc', bank_in_dim=1152, app_in='all', sem_pool='attn', sem_block=0, v_patch=True, n_views=1):
+                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, bank_in='perc', bank_in_dim=1152, app_in='all', sem_pool='attn', sem_block=0, v_patch=True, n_views=1, match_in='bank', match_in_dim=768, match_c=256):
         super().__init__()
         assert mem in ('cat', 'branch'); self.mem = mem; self.v_center = bool(v_center) and mem == 'branch'   # 11-13 새 구조 (맨 위 설명)
         assert mem == 'cat' or sem_clip == 'front', 'mem branch는 sem_clip front에서만'
@@ -346,6 +346,11 @@ class Prism(nn.Module):
             if bank_in == 'sv': self.register_buffer('sv_mu', torch.zeros(n_subjects, int(bank_in_dim))); self.register_buffer('sv_sd', torch.ones(n_subjects, int(bank_in_dim)))
             self.register_buffer('bank_h', torch.zeros(n_subjects, self.bank_K, (256 * self.bank_c) if bank_in == 'perc' else self.bank_c)); self.register_buffer('bank_ok', torch.zeros(n_subjects, self.bank_K, dtype=torch.bool))
             self.subj_proj = nn.Sequential(nn.Linear(self.bank_K, 256), nn.BatchNorm1d(256), nn.GELU())   # Subject Projector (입력 = Profile 가중합 p ∈ R^K)
+            self.match_in = match_in; assert match_in in ('bank', 'sem')   # 12-07 P-10: 'sem' = Match to Bank(r_k, w_k)만 따로 '고르기 Bank' — Semantic 출력 sem_vec(기울기 끊음) → 피험자별 표준화 → Linear · BN [match_c]. Bank U_s · ΔS · Profile · z_B · FiLM은 bank_in 그대로
+            if match_in == 'sem':
+                self.match_lin = nn.Linear(int(match_in_dim), int(match_c)); self.match_bn = nn.BatchNorm1d(int(match_c))
+                self.register_buffer('sm_mu', torch.zeros(n_subjects, int(match_in_dim))); self.register_buffer('sm_sd', torch.ones(n_subjects, int(match_in_dim)))
+                self.register_buffer('match_h', torch.zeros(n_subjects, self.bank_K, int(match_c))); self.register_buffer('match_ok', torch.zeros(n_subjects, self.bank_K, dtype=torch.bool))
             if bank_temp: self.bank_t = nn.Parameter(torch.tensor(-2.659260036932778))   # P-5b (사용자 11-28 16:11, 원문에 없음): w = softmax(r / τ), τ = exp(t) 학습, 처음 0.07, 0.01 ~ 1로 자름
         self.subj_cls = nn.Linear(256, max(n_subjects, 1))
         self.film = nn.Linear(256, 2 * dc); nn.init.zeros_(self.film.weight); nn.init.zeros_(self.film.bias)   # 처음엔 보정 없음
@@ -402,13 +407,20 @@ class Prism(nn.Module):
             x = self.bank_bn(x.flatten(0, 2)).view(B, T, -1, self.bank_c).mean(1)
             return x.flatten(1)
 
-    def _bank(self, p, subj, bank_idx):
+    def match_cur(self, s, subj):
+        """P-10: 고르기 Bank 입력 — sem_vec(기울기 끊음) → 피험자별 표준화 → Linear · BN [B, match_c]"""
+        with torch.autocast('cuda', enabled=False): return self.match_bn(self.match_lin((s.float() - self.sm_mu[subj]) / self.sm_sd[subj]))
+
+    def _bank(self, p, subj, bank_idx, sm=None):
         """P-5 Match to Bank · Peer Contrast → (z_B 입력 p [B, K], 기록용 dict). Bank는 기울기 없음, 학습 중이면 EMA로 누적."""
         cn = lambda x: F.normalize(x - x.mean(-1, keepdim=True), dim=-1)
         hc = self.bank_cur(p, subj)
         with torch.autocast('cuda', enabled=False):
             q = cn(hc); U = cn(self.bank_h.float()); S, K, D = U.shape; B = q.shape[0]
-            r = (q @ U.reshape(S * K, D).t()).view(B, S, K)[torch.arange(B, device=q.device), subj]   # [B, K] Pearson 상관
+            if sm is None: r = (q @ U.reshape(S * K, D).t()).view(B, S, K)[torch.arange(B, device=q.device), subj]   # [B, K] Pearson 상관
+            else:   # P-10: r_k = 고르기 Bank M_s,k · q′ (Semantic 출력 공간), ΔS · Profile은 아래에서 U(bank_in) 그대로
+                hm = self.match_cur(sm, subj); qm = cn(hm); Um = cn(self.match_h.float())
+                r = (qm @ Um.reshape(S * K, -1).t()).view(B, S, K)[torch.arange(B, device=q.device), subj]
             tau = self.bank_t.exp().clamp(0.01, 1.0) if hasattr(self, 'bank_t') else None
             r_mean = r.mean().detach(); lg = r / tau if tau is not None else r                 # P-5b: 나누기는 가리기 전에 (−inf / τ의 기울기가 nan이 되지 않게)
             own = None
@@ -425,6 +437,9 @@ class Prism(nn.Module):
             with torch.no_grad():
                 s_, k_ = subj[own], bank_idx[own]; new = hc[own].detach().float(); old = self.bank_h[s_, k_]
                 self.bank_h[s_, k_] = torch.where(self.bank_ok[s_, k_][:, None], self.bank_lam * old + (1 - self.bank_lam) * new, new); self.bank_ok[s_, k_] = True
+                if sm is not None:   # P-10: 고르기 Bank도 같은 EMA
+                    nm = hm[own].detach().float(); om = self.match_h[s_, k_]
+                    self.match_h[s_, k_] = torch.where(self.match_ok[s_, k_][:, None], self.bank_lam * om + (1 - self.bank_lam) * nm, nm); self.match_ok[s_, k_] = True
         return pv, info
 
     def _res_tokens(self, out):
@@ -494,7 +509,7 @@ class Prism(nn.Module):
         else:
             s, v, p = mixed.split(self.splits, dim=-1)                              # 채널 분할 (학습 파라미터 없음)
         if self.app_head: out['app'] = _route(self.app, subj, (mixed if self.app_in == 'all' else v).mean(1))   # 11-28 F-1: 자르기 전 Mixed 전체 / 11-29 F-3 'v': Variational 갈래만 → 질감 PC1 · PC2 [B, 2]
-        if bank_init and getattr(self, 'bank_in', 'perc') == 'perc': return {'bank_cur': self.bank_cur(p)}                         # P-5: Bank 채우기용 (학습 전 한 번)
+        if bank_init and getattr(self, 'bank_in', 'perc') == 'perc' and getattr(self, 'match_in', 'bank') == 'bank': return {'bank_cur': self.bank_cur(p)}                         # P-5: Bank 채우기용 (학습 전 한 번)
         # Semantic (피험자별): 프레임 평균(정적 성분) → (front) CLIP Projection → 패치 16×16 격자 → ConvNeXt식 encoder → Semantic Features [B, 256, dc]
         st = s[:, :, 1:].mean(1)                                                     # [B, 256, ds]
         if self.mem == 'branch':                                                     # 11-13: attention pooling → CLIP Projection → 벡터 1개
@@ -587,8 +602,9 @@ class Prism(nn.Module):
             pv = pv.mean(0, keepdim=True).expand_as(pv) if isinstance(perceptive_override, str) else perceptive_override
         if self.bank_K:                                                              # P-5: Match to Bank · Peer Contrast → z_B
             src = p if getattr(self, 'bank_in', 'perc') == 'perc' else torch.cat([out['sem_vec'], out['var_vec']], -1).detach().float()   # P-9: 기울기 끊음
-            if bank_init: return {'bank_cur': self.bank_cur(src, subj), 'sv_raw': src}
-            pb, binfo = self._bank(src, subj, bank_idx); out.update(binfo)
+            sm = out['sem_vec'].detach().float() if getattr(self, 'match_in', 'bank') == 'sem' else None   # P-10: 고르기만 Semantic 출력 (기울기 끊음)
+            if bank_init: return {'bank_cur': self.bank_cur(src, subj), 'sv_raw': src if sm is None else sm, **({'match_cur': self.match_cur(sm, subj)} if sm is not None else {})}
+            pb, binfo = self._bank(src, subj, bank_idx, sm); out.update(binfo)
             if perceptive_override is not None: pb = pb.mean(0, keepdim=True).expand_as(pb) if isinstance(perceptive_override, str) else perceptive_override
             with torch.autocast('cuda', enabled=False): h = self.subj_proj(pb.float())
             out['z_B'] = h; out['bank_p'] = pb
@@ -662,7 +678,7 @@ def build_from_ckpt(ck, repo):
                   calib=bool(int(args.get('calib', 0) or 0)), shared_sv=bool(int(args.get('shared_sv', 0) or 0)),
                   calib_bound=float(args.get('calib_bound', 0) or 0), calib_renorm=bool(int(args.get('calib_renorm', 0) or 0)), oracle_sil=bool(args.get('oracle_sil', '') or ''), sil_tmpl=bool(args.get('sil_tmpl', '') or ''), lin_norm=bool(int(args.get('lin_norm', 0) or 0)), csr_drop=args.get('csr_drop', '') or '', no_frame_emb=bool(int(args.get('no_frame_emb', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
-                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), bank_in=args.get('bank_in', 'perc') or 'perc', app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))), n_views=int(args.get('tok_views', 1) or 1))
+                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), bank_in=args.get('bank_in', 'perc') or 'perc', app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))), n_views=int(args.get('tok_views', 1) or 1), match_in=args.get('match_in', 'bank') or 'bank')
     check_load(model, ck['model'])
     return model
 

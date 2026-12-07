@@ -98,6 +98,7 @@ p.add_argument('--region_prior', default='')   # 11-20: prep_region_prior.py 출
 p.add_argument('--rw_lo', type=float, default=0.3); p.add_argument('--rw_hi', type=float, default=0.7)   # 11-20: 사전값을 옮길 초기 가중 범위 (사용자 승인: 0.3 ~ 0.7, 사전값은 방향만)
 p.add_argument('--lam_rw', type=float, default=0.01)   # 11-20: 피험자별 조정 d의 L2 (클수록 피험자 공통 가중에 묶임)
 p.add_argument('--tok_views', type=int, default=1); p.add_argument('--tok_dir', default=''); p.add_argument('--tok_view_sample', type=int, default=0, choices=[0, 1]); p.add_argument('--g12_init', default='')   # 12-07 G-12: 정답 토큰 = <tok_dir>/v2 ~ v7/<uid>.npy 6뷰(영상 프레임 38 ~ 134) · 뷰 번호 임베딩 · 1이면 표본마다 뷰 하나를 뽑음(0 = 6뷰 전부의 손실 평균) · 이 체크포인트 전체에서 시작해 디코더 · 출력층 · query · type_emb · 뷰 임베딩만 학습. 기본 = 종전
+p.add_argument('--match_in', default='bank', choices=['bank', 'sem'])   # 12-07 P-10: sem = Match to Bank만 Semantic 출력 공간(고르기 Bank), Bank · ΔS · Profile · FiLM은 --bank_in 그대로. --p9_init이면 S-3의 bank_lin · bank_bn을 살리고 고정, 고르기 투영 · τ 등 P-9 범위만 학습
 p.add_argument('--bank_in', default='perc', choices=['perc', 'sv']); p.add_argument('--p9_init', default=''); p.add_argument('--p9_freeze', type=int, default=0, choices=[0, 1])   # 12-07 P-9: Bank 입력 = [Semantic 출력 ; Appearance 출력](sv) · 이 체크포인트에서 시작(bank_* 빼고) · Perceptive 단 + 디코더만 학습(FiLM 0에서 다시)
 p.add_argument('--bank', type=int, default=0, choices=[0, 1]); p.add_argument('--bank_c', type=int, default=32); p.add_argument('--bank_lam', type=float, default=0.9); p.add_argument('--bank_temp', type=int, default=0, choices=[0, 1])   # P-5b: 학습되는 온도 τ (처음 0.07, weight decay 없음)   # 11-28 P-5 Perceptive Bank (기준 객체 = train 전부)
 p.add_argument('--lam_app', type=float, default=0.0)   # 11-28 F-1: > 0이면 Statistic Regressor(prism.AppHead) + L_app 가중치
@@ -223,7 +224,7 @@ if a.bank:
     BANK_K = len([k for k in (l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt'))) if k and os.path.exists(f'{a.tgt}/dino/{k.split("/")[1]}.npy')])
 else: BANK_K = 0
 model = Prism(enc, n_classes=len(SYN), n_subjects=len(SUBS), var_mode=a.var_mode, arch=a.arch, sem_clip=a.sem_clip, var_heads=a.var_heads,
-              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch), n_views=a.tok_views).to(dev)
+              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch), n_views=a.tok_views, match_in=a.match_in).to(dev)
 if a.sil_tmpl:                                                                       # 범주 평균 실루엣 = train(검증 물체 뺌) 물체의 영상 10프레임 평균 지도를 범주마다 평균
     _z = np.load(a.sil_tmpl); _M = {str(u): _z['sil'][i].astype(np.float32).mean(0) / 255.0 for i, u in enumerate(_z['uids'])}
     _ids = [l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt')) if l.strip()]; _by = {}
@@ -250,10 +251,10 @@ if a.calib_init:
     assert torch.equal(_c['lab'].long(), model.calib.lab.cpu()), '보정 파일의 영역 지도가 다름'
     model.calib.g.data.copy_(_c['g']); model.calib.b.data.copy_(_c['b']); model.calib.requires_grad_(False)
     print(f"[calib] 1단계 보정 불러와 고정: {a.calib_init} | bound {a.calib_bound:g} renorm {a.calib_renorm} | |g| {float(_c['g'].abs().mean()):.3f} |b| {float(_c['b'].abs().mean()):.3f} | 1단계 검증 {_c.get('summary', '')}", flush=True)
-P9_TRAIN = ('bank_lin.', 'bank_bn.', 'bank_t', 'subj_proj.', 'subj_cls.', 'film.', 'dec.', 'tok_out.', 'query', 'type_emb')   # P-9 학습 범위 (나머지 고정)
+P9_TRAIN = (('match_lin.', 'match_bn.') if a.match_in == 'sem' else ('bank_lin.', 'bank_bn.')) + ('bank_t', 'subj_proj.', 'subj_cls.', 'film.', 'dec.', 'tok_out.', 'query', 'type_emb')   # P-9 학습 범위 (나머지 고정)
 if a.p9_init:   # P-9: 최종 인코더에서 시작. bank_* · sv_*는 새 입력이라 새로, FiLM은 0에서 다시
-    _sd = torch.load(a.p9_init, map_location='cpu', weights_only=False)['model']; _sd = {k: v for k, v in _sd.items() if not k.startswith(('bank_', 'sv_'))}
-    _r = model.load_state_dict(_sd, strict=False); _miss = [k for k in _r.missing_keys if not k.startswith(('encoders.', 'bank_', 'sv_'))]
+    _sd = torch.load(a.p9_init, map_location='cpu', weights_only=False)['model']; _sd = {k: v for k, v in _sd.items() if not k.startswith(('bank_', 'sv_') if a.match_in != 'sem' else ('bank_t', 'match_', 'sm_'))}   # P-10: perceptive Bank(bank_lin · bank_bn · bank_h)는 S-3 그대로
+    _r = model.load_state_dict(_sd, strict=False); _miss = [k for k in _r.missing_keys if not k.startswith(('encoders.', 'bank_', 'sv_', 'match_', 'sm_'))]
     assert not _miss and not _r.unexpected_keys, f'P-9 불러오기: 없음 {_miss[:5]} · 남음 {_r.unexpected_keys[:5]}'
     with torch.no_grad(): torch.nn.init.zeros_(model.film.weight); torch.nn.init.zeros_(model.film.bias)
     print(f'[P-9] {a.p9_init}에서 시작 (bank_* 새로, FiLM 0) · Bank 입력 {a.bank_in}', flush=True)
@@ -355,7 +356,7 @@ if a.feat_norm and step == 0 and not a.p9_init and not a.g12_init:              
 if a.bank and step == 0:                                                             # P-5 Bank 시작: 원문 '첫 관측에서 초기화, 모두 찬 뒤 사용'을 학습 앞으로 모음 — (피험자, 기준 객체) 전부를 처음 파라미터로 한 번 통과
     assert max(OBJ[k] for _, k in train_set.items) == BANK_K - 1, 'train 물체 번호가 Bank 순서와 다름'
     model.train(); _t = time.time()
-    if a.bank_in == 'sv':   # P-9: Bank 입력 [sem_vec ; var_vec]의 피험자별 평균 · 표준편차 (train 물체)
+    if a.bank_in == 'sv' or a.match_in == 'sem':   # P-9: Bank 입력 (P-10: 고르기 Bank 입력 sem_vec) [sem_vec ; var_vec]의 피험자별 평균 · 표준편차 (train 물체)
         with torch.no_grad():
             for si in range(len(SUBS)):
                 ks = [k for s_, k in train_set.items if s_ == si]; R_ = []
@@ -363,8 +364,8 @@ if a.bank and step == 0:                                                        
                     x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, SUBS[si], 'npy_data', k + '.npy')).astype(np.float32)[FRAMES] for k in ks[i:i + 16]])).to(dev)
                     fi = torch.tensor(FRAMES, device=dev).expand(len(x), -1)
                     with torch.autocast('cuda', dtype=torch.bfloat16): R_.append(model(x, fi, torch.full((len(x),), si, dtype=torch.long, device=dev), bank_init=True)['sv_raw'].float())
-                R_ = torch.cat(R_); model.sv_mu[si] = R_.mean(0); model.sv_sd[si] = R_.std(0) + 1e-6
-        print(f'[P-9] Bank 입력 표준화 통계 · 평균 |mu| {float(model.sv_mu.abs().mean()):.3f} · 평균 sd {float(model.sv_sd.mean()):.3f}', flush=True)
+                R_ = torch.cat(R_); (model.sm_mu if a.match_in == 'sem' else model.sv_mu)[si] = R_.mean(0); (model.sm_sd if a.match_in == 'sem' else model.sv_sd)[si] = R_.std(0) + 1e-6
+        _mu, _sd_ = (model.sm_mu, model.sm_sd) if a.match_in == 'sem' else (model.sv_mu, model.sv_sd); print(f'[P-9/P-10] Bank(고르기) 입력 표준화 통계 · 평균 |mu| {float(_mu.abs().mean()):.3f} · 평균 sd {float(_sd_.mean()):.3f}', flush=True)
     with torch.no_grad():
         for si in range(len(SUBS)):
             ks = [k for s_, k in train_set.items if s_ == si]
@@ -372,8 +373,9 @@ if a.bank and step == 0:                                                        
                 x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, SUBS[si], 'npy_data', k + '.npy')).astype(np.float32)[FRAMES] for k in ks[i:i + 16]])).to(dev)
                 fi = torch.tensor(FRAMES, device=dev).expand(len(x), -1)
                 with torch.autocast('cuda', dtype=torch.bfloat16):
-                    hc = model(x, fi, torch.full((len(x),), si, dtype=torch.long, device=dev), bank_init=True)['bank_cur']
+                    _o = model(x, fi, torch.full((len(x),), si, dtype=torch.long, device=dev), bank_init=True); hc = _o['bank_cur']
                 idx = torch.tensor([OBJ[k] for k in ks[i:i + 16]], device=dev); model.bank_h[si, idx] = hc.float(); model.bank_ok[si, idx] = True
+                if 'match_cur' in _o: model.match_h[si, idx] = _o['match_cur'].float(); model.match_ok[si, idx] = True   # P-10
     _ok = model.bank_ok.float().mean(1).tolist()
     print(f'[bank] 기준 객체 {BANK_K} × 피험자 {len(SUBS)} 채움 (D {model.bank_h.shape[-1]}, λ {a.bank_lam}) · 피험자별 찬 비율 {[round(v, 3) for v in _ok]} · {time.time() - _t:.0f}s · 균등 w 엔트로피 = ln K = {math.log(BANK_K):.3f}, 균등 최댓값 = 1/K = {1 / BANK_K:.5f}', flush=True)
 W = dict(tok=a.lam_tok, proto=a.lam_proto, var=a.lam_var, subj=a.lam_subj)
