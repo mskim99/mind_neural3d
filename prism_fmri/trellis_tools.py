@@ -52,6 +52,8 @@ p.add_argument('--steer_runs', default='')   # 11-30 V-18: 한 번 띄워 여러
 #     d_img = 평균_i [v_img(x_t, t, c⁺_i) − v_img(x_t, t, c⁻_i)], v_img = 이미지판(image-large) 외형 flow, c = dino 모드와 같은 전처리(흰 배경 문턱값 alpha) + get_cond
 #     → v = v_CFG(텍스트판) + α · s · d_img (이미지판 · 텍스트판 v를 섞는 것은 원 논문에 없는 조합 — 두 판의 SLat 정규화 · 디코더가 같은 것은 시작할 때 확인)
 #   STEER_NORM_LOG=<jsonl>: 스텝 · 갈래마다 ‖차이‖(α · s 곱하기 전) 기록 (V-18b 짧은 확인: ‖d_img‖ / ‖d_text‖ 비)
+p.add_argument('--snap', default='')   # gen (12-07 Q-1): 비우면 지금 동작. 예 '0,45' → 생성물 Gaussian을 그 방위들(도)에서 렌더해 <out>/<이름>/{0,1}.png
+p.add_argument('--snap_el', type=float, default=30); p.add_argument('--snap_r', type=float, default=1.5); p.add_argument('--snap_fov', type=float, default=56)   # 자극 카메라(거리 1.5 · FOV 56 · 고도 30, yawsel 설명과 같은 값)
 p.add_argument('--save_occ', type=int, default=0)   # gen (12-07 G-11): 1이면 1단계 구조 점유도 <out>/<이름>/occ.npy로 저장. --pred 토큰이 [N, 1374, 1024](N > 1)면 형상 단계 다중 이미지(stochastic)
 p.add_argument('--gen_names', default='')   # gen: 이 목록(줄마다 이름)의 것만 생성
 p.add_argument('--pool', type=int, default=0)   # dino: 1이면 토큰 [1374, 1024] 대신 token_util.pool 요약 [54, 1024]만 저장 (V 시점 특징 정답용, 11-09)
@@ -391,6 +393,9 @@ else:
         os.makedirs(od, exist_ok=True)
         glb = postprocessing_utils.to_glb(outs['gaussian'][0], outs['mesh'][0], simplify=0.95, texture_size=1024, verbose=False)
         glb.export(f'{od}/{name}.glb')
+        if a.snap:   # 12-07 Q-1: TRELLIS 자체 Gaussian 렌더(텍스처 있음) — 방위 a.snap(도) · 고도 a.snap_el · 거리 a.snap_r · FOV a.snap_fov → <od>/{0,1,…}.png (흰 배경), 방향 보정 없음
+            ex_, in_ = render_utils.yaw_pitch_r_fov_to_extrinsics_intrinsics([float(np.deg2rad(float(v))) for v in a.snap.split(',')], [float(np.deg2rad(a.snap_el))] * len(a.snap.split(',')), a.snap_r, a.snap_fov)
+            for _k, _im in enumerate(render_utils.render_frames(outs['gaussian'][0], ex_, in_, {'resolution': 512, 'bg_color': (1, 1, 1)}, verbose=False)['color']): Image.fromarray(_im).save(f'{od}/{_k}.png')
         if a.save_occ and CUR.get('coords') is not None:   # G-11: 1단계 구조 점유 64³ (TRELLIS 좌표 그대로) → <od>/occ.npy (np.packbits)
             _o = np.zeros((64, 64, 64), bool); _c = CUR['coords'][:, 1:].cpu().numpy(); _o[_c[:, 0], _c[:, 1], _c[:, 2]] = True
             np.save(f'{od}/occ.npy', np.packbits(_o.reshape(-1)))
