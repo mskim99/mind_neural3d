@@ -1,0 +1,34 @@
+#!/bin/bash
+# P-10 (12-08, 5090 GPU 0, 총괄 인계 · 사용자 확인 12-07 23:44): 4090에서 만든 "Perceptive 고르기만 Semantic" 모델 1번 test 104개를 E-2와 같은 기준 절차로 평가 — 생성 없음
+#  G-12 평가가 끝난 뒤 시작(GPU 0 하나). 방향 선택 = P-10 자체 토큰(yawsel 공유 안 함, 12-07 사용자 규칙)
+#  ① sha256 ② 12방위 렌더 → yawsel → yaw_apply ③ 8지표 + CLIP → p10.tar (비교 E-2 · 참고 A-4의 값 · 물체별 거리 · CLIP 같이, 다시 재지 않음)
+# 사용: nohup bash /home/oem/jhj/MinD-3D++/mind_neural3d/prism_fmri/scripts/run_p10_eval.sh > /home/oem/jhj/MinD-3D++/logs/p10_eval.log 2>&1 < /dev/null & disown
+SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh || exit 1
+T=$W/prism_p10; IN=$T/in; GL=$IN/gen; TK=$IN/tokens; PY=$W/venv/bin/python
+F=/home/oem/jhj/fair_eval; V=$F/fair_eval; export FE_PY=$F/venv/bin/python FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender TORCH_HOME=$F/torch_home FE_WORKERS=${FE_WORKERS:-6}
+mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python "$@"); }
+freewait() { until [ "$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)" -ge $1 ]; do sleep 30; done; }
+cnt() { ls $1/*/*.glb 2>/dev/null | wc -l; }
+echo "=== P-10 평가 걸어 둠 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h)"
+until grep -aq "G12_DONE" $W/logs/g12_eval.log 2>/dev/null; do sleep 60; done
+echo "=== G-12 끝 확인 → P-10 시작 $(date +%H:%M:%S)"
+echo "SHA|tok.sha256|$(cd $IN && sha256sum -c --quiet $IN/tok.sha256 2>&1 | wc -l)줄 불일치 / $(wc -l < $IN/tok.sha256)줄"
+echo "SHA|glb.sha256|$(cd $GL && sha256sum -c --quiet $IN/glb.sha256 2>&1 | wc -l)줄 불일치 / $(wc -l < $IN/glb.sha256)줄"
+[ $(cnt $GL) -eq 104 ] || { echo "GLB 104 아님 — 멈춤"; exit 1; }
+Y=$T/yaw; mkdir -p $Y $T/clip
+wait_gpu_free p10
+if [ ! -f $Y/yawsel.json ]; then ls $GL/*/*.glb > $Y/list.txt
+  $FE_BLENDER -b -t 4 -P $V/scripts/render.py -- --list $Y/list.txt --out_root $Y/render --res 512 --light 8000 --camera_dist 1.5 --fov 56 \
+    --views $(seq -s, 0 30 330 | sed 's/\([0-9]*\)/\1:30/g') --metallic0 2>&1 | grep -E "FAIL" | head -5
+  freewait 6000; mgpy $PR/trellis_tools.py yawsel --frames $Y/render --pred $TK --out $Y --nview 12 | grep -E "YAWSEL_DONE|Error|없음"; fi
+[ -f $Y/yawsel.json ] || { echo "yawsel 없음 — 멈춤"; exit 1; }
+[ $(cnt $T/yawg) -ge 104 ] || $PY $PR/yaw_apply.py --glb $GL --sel $Y/yawsel.json --out $T/yawg | grep -o "YAWAPPLY_DONE [0-9]*개"
+E=p10_s1; echo "EVAL|start|$(date +%H:%M:%S)"
+[ -f $V/out/$E/values.txt ] || bash $V/run_eval.sh $E $T/yawg glb 0 > $F/logs/eval_$E.log 2>&1
+mgpy $PR/d1_clip.py --out $T/clip --dirs p10=$V/out/$E/render_R2 2>&1 | grep -aE "CLIP_DONE|Error" | tail -1
+cp $V/out/$E/values.txt $T/values_p10.txt; cp $V/out/$E/dist_perobj.csv $T/dist_perobj_p10.csv
+cp $V/out/e2_s1_today/dist_perobj.csv $T/dist_perobj_e2.csv; cp $V/out/e2_s1_today/values.txt $T/values_e2.txt; cp $W/prism_e2/clip/e2.json $T/clip/e2.json
+cp $V/out/a4_s1_p1/dist_perobj.csv $T/dist_perobj_a4_p1.csv; cp $V/out/a4_s1_p1/values.txt $T/values_a4_p1.txt
+echo "CV|p10 | $(grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $V/out/$E/values.txt | tr -s ' \t\n' ' ') | $(date +%H:%M:%S)"
+(cd $W && tar cf $T/p10.tar prism_p10/values_*.txt prism_p10/dist_perobj_*.csv prism_p10/yaw/yawsel.json prism_p10/clip prism_p10/in/iou.json) && (cd $V/out && tar rf $T/p10.tar $E/render_R2/*/0.png 2>/dev/null)
+echo "=== P10_DONE $(date +%H:%M:%S)"
