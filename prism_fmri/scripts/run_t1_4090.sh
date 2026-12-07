@@ -2,12 +2,12 @@
 # T-1 (12-07 총괄 인계, 사용자 확인 02:32 "t-1도 4090 ㄱ"): 5090에서 만든 1번 최종 세트(A-4 s1_p1)를 4090에서 같은 입력으로 다시 생성 → 5090에서 8지표 대조
 #  입력은 5090 것 그대로(sha256 대조): 토큰 prism_a4/in/prism_branch/subs/s3/sub-0001_keep/tokens 104 · prompt_text.json · 실제 쓴 조향 json prism_a4/json/s1_p1.json
 #  형상 생성기 ft_4000.pt(sha256 ae70465a…) · seed 42 · TRELLIS-text-base (run_gen_only.sh = trellis_tools gen, A-4 run_a4.sh 51행과 같은 인자 + 4090 --trellis_repo)
-#  GPU 2 · 3번 중 다른 사람 프로세스가 없고 20 GB 넘게 빈 것 하나. 학습 · 추론 · 렌더 · 8지표 없음
+#  GPU 0 · 3번(12-07 13:19 사용자) 중 다른 사람 프로세스가 없고 20 GB 넘게 빈 것 하나. 학습 · 추론 · 렌더 · 8지표 없음
 # 사용: nohup bash ~/neuro3d_work/jhj/MinD-3D++/mind_neural3d/prism_fmri/scripts/run_t1_4090.sh > ~/neuro3d_work/jhj/MinD-3D++/logs/t1.log 2>&1 < /dev/null & disown
 # 진행: watch -n 1 bash ~/neuro3d_work/jhj/MinD-3D++/mind_neural3d/prism_fmri/scripts/status_t1.sh
-SD=$(cd "$(dirname "$0")" && pwd); GPU=2 source $SD/common.sh || exit 1
+SD=$(cd "$(dirname "$0")" && pwd); GPU=3 source $SD/common.sh || exit 1
 T=$W/prism_t1; IN=$T/in; FT=$W/prism_a4/in/prism_g2/ft_A/ft_4000.pt; FT_SHA=ae70465ae3368d31b34f3fe8801270b5897f0a649c447b885b31e16578b41a78
-TOK_SHA=9466e03031e30e9d83dc13470d2f35218a136420615c7d4cd5790b821d931052; LANES=${LANES:-"2 3"}
+TOK_SHA=9466e03031e30e9d83dc13470d2f35218a136420615c7d4cd5790b821d931052; LANES=${LANES:-"0 3"}   # 사용자 12-07 13:19: 4090은 당분간 GPU 0 · 3번 (그 전 2 · 3번)
 mkdir -p $T/gen $T/logs
 [ "$(sha256sum < $FT | cut -d' ' -f1)" = $FT_SHA ] || { echo "ft_4000.pt sha256 다름 — 멈춤"; exit 1; }
 [ "$(cd $IN/tokens && ls | sort | xargs sha256sum | sha256sum | cut -d' ' -f1)" = $TOK_SHA ] || { echo "토큰 sha256 다름 — 멈춤"; exit 1; }
