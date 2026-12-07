@@ -10,7 +10,7 @@ import torch, shlex
 a = torch.load('$CK', map_location='cpu', weights_only=False)['args']
 a.update(out_dir='$O', max_step=$STEPS, bank_in='sv', bank_c=256, bank_temp=1, p9_init='$CK', p9_freeze=1, save_steps='', save_every=1000, val_every=500 if $STEPS > 500 else $STEPS)
 for _k in ('resume', 'calib_bound', 'calib_renorm', 'vdim'): a.pop(_k, None)   # 계산값(인자 아님)
-print(' '.join(f'--{k} {shlex.quote(str(v))}' for k, v in a.items()))
+print(' '.join(f'--{k} {shlex.quote(str(v))}' for k, v in a.items() if v != ''))   # 빈 값은 기본값과 같아 뺌
 PY
 )
 echo "=== P-9 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h) | GPU 0 | step $STEPS → $O"
