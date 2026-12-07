@@ -24,10 +24,12 @@ p.add_argument('--fmri_sub', default='')   # AP · APAC (MinD-3D++ Tab.3, "model
 p.add_argument('--list', default='')       # 물체 목록 파일 (기본 annotations/core_<split>_list.txt, APAC는 annotations/apac_list.txt)
 p.add_argument('--own_stats', default='', choices=['', 'train', 'list'])   # 11-21 P-2: 새 피험자 자기 fMRI로 feat_norm 통계 (위 설명)
 p.add_argument('--rw_common', type=int, default=0, choices=[0, 1])         # 11-21 P-2: 영역 가중 피험자별 조정 0 (공통 가중만)
+p.add_argument('--film_off', type=int, default=0, choices=[0, 1])   # 12-07 P-6 ②: 1이면 Perceptive FiLM을 끔(γ = β = 0, 나머지 그대로). 출력 폴더 끝에 _filmoff
 a = p.parse_args()
 ck = torch.load(a.ckpt, map_location='cpu')
 SUBS = ck['subs']; SYN = ck['classes']; FRAMES = list(range(2, 8))
 model = build_from_ckpt(ck, a.repo).cuda().eval()   # 피험자별 체크포인트는 enc_paths에서 ViT, 옛 체크포인트(11-02 첫 학습)는 Temporal Stem 없음
+if a.film_off: model.use_film = False; print('[film_off] Perceptive FiLM 끔 (γ = β = 0)', flush=True)
 OSIL = {}
 if (ck.get('args') or {}).get('oracle_sil'):                 # 11-18 V-0: 정답 실루엣 지도 (진단 전용 상한, 학습 때 경로)
     _z = np.load(ck['args']['oracle_sil'])
@@ -47,7 +49,7 @@ if a.fold: fk, fn = map(int, a.fold.split('/')); ids = [k for i, k in enumerate(
 if a.names: _w = {l.split()[-1] for l in open(a.names) if l.strip()}; ids = [k for k in ids if k.split('/')[1] in _w]
 for sub in (a.subs.split(',') if a.subs else SUBS):
     dsub = a.fmri_sub or sub                                    # fMRI를 읽는 피험자 폴더
-    od = f'{a.out}/{dsub}_{a.perceptive}' if not a.fmri_sub else f'{a.out}/{dsub}_new_{a.perceptive}' if a.own_stats else f'{a.out}/{dsub}_as{sub[-2:]}_{a.perceptive}'; os.makedirs(f'{od}/tokens', exist_ok=True); si = SUBS.index(sub)
+    od = f'{a.out}/{dsub}_{a.perceptive}' if not a.fmri_sub else f'{a.out}/{dsub}_new_{a.perceptive}' if a.own_stats else f'{a.out}/{dsub}_as{sub[-2:]}_{a.perceptive}'; od += '_filmoff' if a.film_off else ''; os.makedirs(f'{od}/tokens', exist_ok=True); si = SUBS.index(sub)
     if a.own_stats:                                             # train_prism.py feat_norm 계산과 같은 식 (자기 fMRI만, 라벨 · 짝 안 씀)
         sk = ids if a.own_stats == 'list' else [l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt')) if l.strip()]
         n_ = 0; s1 = torch.zeros(257, 1024, device='cuda', dtype=torch.float64); s2 = torch.zeros_like(s1)
