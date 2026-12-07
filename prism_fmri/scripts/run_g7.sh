@@ -60,6 +60,17 @@ if [ "$1" = a ]; then
   done
   cd $W && tar cf $G/g7a.tar $(for m in lora mix; do echo prism_g7/a/$m/ss/occ prism_g7/a/$m/render prism_g7/a/$m/yaw/yawsel.json prism_g7/ft_$m/train_log.csv prism_g7/ft_$m/val_uids.json; done)
   echo "=== G7A_DONE $(date +%H:%M:%S) | $(ls -la $G/g7a.tar | awk '{print $5}')"
+elif [ "$1" = a16 ]; then   # 12-07 13:56 사용자: ㉯ 멈춤 → 학습 없이 지정한 방식의 16개 확인만 (a의 ④와 같은 명령)
+  m=$2; [ -n "${OPT[$m]}" ] && [ -f $G/ft_$m/ft_$STEPS.pt ] || { echo "방식 확인: $m — 멈춤"; exit 1; }
+  O=$G/a/$m; X="--ss_ft $G/ft_$m/ft_$STEPS.pt"; wait_gpu_free g7a16_$m; freewait 22000
+  [ $(ls $O/ss/occ 2>/dev/null | wc -l) -ge 16 ] || mgpy $PR/trellis_tools.py ss --pred $TK --names $L/g3_test16.txt --ss_noise cpu --bs 1 --seed 42 $X --out $O/ss 2>&1 | grep -aE "SS_DONE|형상 flow|Error|Traceback"
+  [ $(ls $O/glb/*/*.glb 2>/dev/null | wc -l) -ge 16 ] || mgpy $PR/trellis_tools.py gen --pred $TK --gen_names $L/g3_test16.txt --slat_text $PT --slat_steer $ST     --text_model $TM $X --seed 42 --out $O/glb 2>&1 | grep -aE "GEN_DONE|형상 flow|Error|Traceback|없음"
+  yawfix $O/glb $O/yaw
+  ls $O/yaw/glb/*/*.glb > $O/list_v0.txt
+  $FE_BLENDER -b -t 4 -P $V/scripts/render.py -- --list $O/list_v0.txt --out_root $O/render --res 1024 --light 8000 --camera_dist 1.5 --fov 56 --views 0:30 --metallic0 2>&1 | grep -E "FAIL|DONE" | tail -1
+  echo "COND|$m | 점유 $(ls $O/ss/occ | wc -l)/16 · GLB $(ls $O/glb/*/*.glb | wc -l)/16 · 렌더 $(ls $O/render | wc -l)/16 | $(date +%H:%M:%S)"
+  cd $W && tar cf $G/g7a_$m.tar prism_g7/a/$m/ss/occ prism_g7/a/$m/render prism_g7/a/$m/yaw/yawsel.json prism_g7/ft_$m/train_log.csv prism_g7/ft_$m/val_uids.json
+  echo "=== G7A16_DONE $m $(date +%H:%M:%S) | $(ls -la $G/g7a_$m.tar | awk '{print $5}')"
 elif [ "$1" = b ]; then
   m=$2; [ -n "${OPT[$m]}" ] && [ -f $G/ft_$m/ft_$STEPS.pt ] || { echo "방식 확인: $m — 멈춤"; exit 1; }
   X="--ss_ft $G/ft_$m/ft_$STEPS.pt"; O=$G/b_$m; E=g7${m}_s01
@@ -73,4 +84,4 @@ elif [ "$1" = b ]; then
   mgpy $PR/v8_diag_render.py --glb $O/yaw/glb --out $G/diag/$m 2>&1 | grep -aE "DONE|Error"
   cd $W && tar cf $G/g7b_$m.tar -C / $V/out/$E/values.txt $(ls $V/out/$E/dist_perobj.csv 2>/dev/null) $G/clip $G/diag/$m 2>/dev/null
   echo "=== G7B_DONE $m $(date +%H:%M:%S) | $(ls -la $G/g7b_$m.tar | awk '{print $5}')"
-else echo "사용: run_g7.sh a | run_g7.sh b <lora|mix>"; exit 1; fi
+else echo "사용: run_g7.sh a | run_g7.sh a16 <lora|mix> | run_g7.sh b <lora|mix>"; exit 1; fi
