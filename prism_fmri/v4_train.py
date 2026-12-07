@@ -30,6 +30,9 @@ p.add_argument('--ann', default='/home/oem/jhj/MinD-3D++/data/fMRI-Shape/annotat
 p.add_argument('--accum', type=int, default=1)   # 11-30 G-1: 기울기 누적 (실제 묶음 = bs × accum, 5090 32 GB에서 bs 4 × 2)
 p.add_argument('--hold', type=float, default=0.0)   # 11-30 G-1: 학습 물체 중 이 비율(물체 단위, 모든 피험자 같은 물체)을 검증 손실용으로 뺌
 p.add_argument('--val_every', type=int, default=250); p.add_argument('--grad_ckpt', type=int, default=0)   # 11-30 G-1: 블록 gradient checkpointing
+p.add_argument('--lora_r', type=int, default=0); p.add_argument('--lora_alpha', type=float, default=64.0)   # 12-07 G-7 ㉮: > 0이면 cross-attention Q · V 투영에만 LoRA(B = 0에서 시작, A = kaiming), 나머지(norm2 포함) 전부 고정. 저장은 합친 to_q · to_kv 가중치(trellis_tools --ss_ft 그대로) + lora_<step>.pt. 0 = 지금 동작
+p.add_argument('--mix_img', type=int, default=0)   # 12-07 G-7 ㉯: 1이면 묶음마다 절반(bs // 2)은 fMRI 토큰 ↔ GT, 나머지 절반은 따로 섞은 학습 물체의 자극 프레임 0 DINOv2 토큰(--img_tok) ↔ 그 GT. 이미지 쪽은 토큰 잡음 없음, 조건 버림은 같음. 0 = 지금 동작
+p.add_argument('--img_tok', default='')   # 기본 <tgt>/dino (자극 프레임 0 DINOv2 = TRELLIS 원래 이미지 조건)
 p.add_argument('--trellis_repo', default='/home/oem/jhj/meshgen_tools/repo/third_party/TRELLIS')
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True)
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers'); os.environ.setdefault('SPARSE_ATTN_BACKEND', 'xformers')
@@ -79,6 +82,20 @@ class Wrap(nn.Module):
     def forward(s, h, t_emb, cond):
         h = s.blk(h, t_emb, cond); return s.ad(h, s.v) if s.v is not None else h
 
+class LoRALin(nn.Module):   # G-7: y = base(x) + (α / r) · B(A(x)). part 'q' → to_q 출력 전체, 'v' → to_kv 출력의 뒤 절반(V, TRELLIS가 [K | V] 순서로 reshape)
+    def __init__(s, base, r, alpha, part):
+        super().__init__(); s.base = base; s.part = part; s.sc = alpha / r
+        s.lora_A = nn.Parameter(torch.empty(r, base.in_features)); nn.init.kaiming_uniform_(s.lora_A, a=5 ** 0.5)
+        s.lora_B = nn.Parameter(torch.zeros(base.out_features // (2 if part == 'v' else 1), r))
+    def forward(s, x):
+        y = s.base(x); d = (F.linear(F.linear(x, s.lora_A), s.lora_B) * s.sc).to(y.dtype)
+        return y + (torch.cat([torch.zeros_like(d), d], -1) if s.part == 'v' else d)
+    def merged(s):   # 합친 가중치 (fp32)
+        w = s.base.weight.detach().float().clone(); d = (s.sc * (s.lora_B.detach().float() @ s.lora_A.detach().float())).to(w.device)
+        if s.part == 'v': w[w.shape[0] // 2:] += d
+        else: w += d
+        return w
+
 class Flow(nn.Module):   # cond = [B, 1374 (+ 390), 1024] — tokv면 뒤 390개의 앞 768차원이 V (sampler의 neg_cond = 0이면 V도 0)
     def __init__(s, fm, tokv):
         super().__init__(); s.fm = fm; s.tokv = tokv
@@ -90,11 +107,21 @@ class Flow(nn.Module):   # cond = [B, 1374 (+ 390), 1024] — tokv면 뒤 390개
             for b in s.fm.blocks: b.v = v
         return s.fm(x, t, cond[:, :NT])
 
-def build(tokv):
+def build(tokv, lora_r=0):
     fm = TM.from_pretrained(f'{CK}/ss_flow_img_dit_L_16l8_fp16'); fm.convert_to_fp32(); fm.use_fp16 = False; fm.dtype = torch.float32
+    if lora_r > 0:   # G-7 ㉮
+        for b in fm.blocks: b.cross_attn.to_q = LoRALin(b.cross_attn.to_q, lora_r, a.lora_alpha, 'q'); b.cross_attn.to_kv = LoRALin(b.cross_attn.to_kv, lora_r, a.lora_alpha, 'v')
     m = Flow(fm, tokv).to(dev)
-    for n_, q in m.named_parameters(): q.requires_grad = ('cross_attn' in n_ or 'norm2' in n_ or '.ad.' in n_)
+    for n_, q in m.named_parameters(): q.requires_grad = ('lora_' in n_) if lora_r > 0 else ('cross_attn' in n_ or 'norm2' in n_ or '.ad.' in n_)
     return m
+
+def save_ft(m, path):   # 학습한 파라미터만. LoRA면 합친 to_q · to_kv 가중치(원래 키 이름)로 + 옆에 lora_<step>.pt
+    if a.lora_r > 0:
+        sd = {}
+        for i, b in enumerate(m.fm.blocks):
+            for nm in ('to_q', 'to_kv'): sd[f'fm.blocks.{i}.cross_attn.{nm}.weight'] = getattr(b.cross_attn, nm).merged().cpu()
+        torch.save(sd, path); torch.save({n_: q.detach().cpu() for n_, q in m.named_parameters() if q.requires_grad}, os.path.join(os.path.dirname(path), 'lora_' + os.path.basename(path)[3:]))
+    else: torch.save({n_: q.detach().cpu() for n_, q in m.named_parameters() if q.requires_grad}, path)
 
 def load_cond(d, u, tokv):
     c = torch.from_numpy(np.load(f'{d}/tokens/{u}.npy')).float()
@@ -122,7 +149,11 @@ if a.mode == 'train':
             q = [us[i] for i in rg.permutation(len(us))]; ZM.update({q[i]: q[(i + 1) % len(q)] for i in range(len(q))})
         assert all(k != v for k, v in ZM.items()) and all(cat[k] == cat[v] for k, v in ZM.items())
         json.dump(ZM, open(f'{a.out}/shuffle_map.json', 'w')); print(f'[shuffle] 범주 안 뒤섞기 seed {a.shuffle_in_cat} · 물체 {len(ZM)} · 범주 {len(byc)} (학습 쌍만, 검증은 진짜 짝)', flush=True)
-    m = build(tokv); m.train()
+    IMG = []
+    if a.mix_img:   # G-7 ㉯: 이미지 쪽 학습 물체 = fMRI 학습 쌍에 나오는 물체(검증 물체 뺀 뒤), 물체마다 한 번
+        it = a.img_tok or f'{a.tgt}/dino'; IMG = sorted({u for _, u in items if os.path.exists(f'{it}/{u}.npy')}); assert IMG, '이미지 토큰 없음'
+        assert a.bs >= 2 and a.shuffle_in_cat < 0 and not tokv
+    m = build(tokv, a.lora_r); m.train()
     if a.grad_ckpt:
         import torch.utils.checkpoint as _ck
         for b in m.fm.blocks:
@@ -140,17 +171,23 @@ if a.mode == 'train':
     new = [q for n_, q in m.named_parameters() if q.requires_grad and '.ad.' in n_]; old = [q for n_, q in m.named_parameters() if q.requires_grad and '.ad.' not in n_]
     groups = [{'params': old, 'lr': a.lr}] + ([{'params': new, 'lr': a.lr_new}] if new else [])
     opt = torch.optim.AdamW(groups, weight_decay=0.0); params = old + new
-    print(f'[train] cond {a.cond} | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}', flush=True)
+    print(f'[train] cond {a.cond} | LoRA r {a.lora_r} α {a.lora_alpha} | 원래 조건 섞기 {a.mix_img} (이미지 물체 {len(IMG)}) | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}', flush=True)
     SAVE = {int(x) for x in a.save.split(',') if x}; log = open(f'{a.out}/train_log.csv', 'a'); log.write('step,loss,gate_mean_abs,sec_per_step,val_loss,max_mem_gb\n')
     v0 = val_loss(); print(f'[val] step 0 {v0:.4f}', flush=True); log.write(f'0,,,,{v0:.5f},\n')
     perm, pi, t0, run = np.random.permutation(len(items)), 0, time.time(), []
+    ip, ii = (np.random.permutation(len(IMG)), 0) if IMG else (None, 0); nf = a.bs // 2 if IMG else a.bs
     for step in range(1, a.steps + 1):
       opt.zero_grad(set_to_none=True)
       for _acc in range(a.accum):
-        if pi + a.bs > len(perm): perm, pi = np.random.permutation(len(items)), 0
-        bt = [items[k] for k in perm[pi:pi + a.bs]]; pi += a.bs
+        if pi + nf > len(perm): perm, pi = np.random.permutation(len(items)), 0
+        bt = [items[k] for k in perm[pi:pi + nf]]; pi += nf
         c = torch.stack([load_cond(d, u, tokv) for d, u in bt]).to(dev); x0 = torch.stack([torch.from_numpy(np.load(f'{a.z}/{ZM.get(u, u)}.npy')) for d, u in bt]).float().to(dev)
         tk = c[:, :NT]; c[:, :NT] = tk + torch.randn_like(tk) * (a.tok_noise * tk.norm(dim=-1, keepdim=True) / 32.0)
+        if IMG:   # G-7 ㉯: 뒤 절반 = 자극 프레임 0 이미지 토큰 ↔ GT (잡음 없음)
+            if ii + (a.bs - nf) > len(ip): ip, ii = np.random.permutation(len(IMG)), 0
+            ub = [IMG[k] for k in ip[ii:ii + a.bs - nf]]; ii += a.bs - nf; it = a.img_tok or f'{a.tgt}/dino'
+            c = torch.cat([c, torch.stack([torch.from_numpy(np.load(f'{it}/{u}.npy').astype(np.float32)) for u in ub]).to(dev)], 0)
+            x0 = torch.cat([x0, torch.stack([torch.from_numpy(np.load(f'{a.z}/{u}.npy')) for u in ub]).float().to(dev)], 0); bt = bt + [(None, u) for u in ub]
         drop = torch.rand(len(bt), device=dev) < a.p_uncond; c[drop] = 0
         t = torch.sigmoid(torch.randn(len(bt), device=dev) + 1.0); e = torch.randn_like(x0); tt = t.view(-1, 1, 1, 1, 1)
         xt = (1 - tt) * x0 + (1e-5 + (1 - 1e-5) * tt) * e
@@ -165,7 +202,7 @@ if a.mode == 'train':
             log.write(f'{step},{np.mean(run):.5f},{gm:.5f},{sp:.3f},{vl:.5f},{mm:.1f}\n'); log.flush()
             print(f'[train {a.cond}] step {step}/{a.steps} loss {np.mean(run):.4f} val {vl:.4f} |g| {gm:.4f} {sp:.2f}s/step 메모리 {mm:.1f} GB 끝 {kst(t0 + sp * a.steps)} KST', flush=True); run = []
         if step in SAVE:
-            torch.save({n_: q.detach().cpu() for n_, q in m.named_parameters() if q.requires_grad}, f'{a.out}/ft_{step}.pt'); print('저장', f'{a.out}/ft_{step}.pt', flush=True)
+            save_ft(m, f'{a.out}/ft_{step}.pt'); print('저장', f'{a.out}/ft_{step}.pt', flush=True)
     print('TRAIN_DONE', flush=True); sys.exit()
 
 if a.mode == 'genz':
