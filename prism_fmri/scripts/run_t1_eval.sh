@@ -14,7 +14,8 @@ cnt() { ls $1/*/*.glb 2>/dev/null | wc -l; }
 echo "=== T-1 평가 걸어 둠 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h)"
 until grep -aqE "A14_DONE|멈춤" $W/logs/a14.log 2>/dev/null || ! pgrep -f run_a14.sh > /dev/null; do sleep 60; done
 echo "=== A-14 끝 확인 → T-1 시작 $(date +%H:%M:%S)"
-M=$(ls $IN/*.sha256 $T/*.sha256 2>/dev/null | head -1); echo "SHA|$M|$(cd $IN && sha256sum -c --quiet $M 2>&1 | wc -l)줄 불일치"
+M=$(find $T -name "*.sha256" | head -1)   # 4090이 넘긴 목록이 5090에 없으면(12-07 확인 때 없음) 5090 쪽 값을 적어 둠 → 4090 기록과 로컬에서 대조
+if [ -n "$M" ]; then echo "SHA|$M|$(cd $IN && sha256sum -c --quiet $M 2>&1 | wc -l)줄 불일치"; else (cd $IN && find . -type f ! -path "./logs/*" | sort | xargs sha256sum) > $T/sha256_5090.txt; echo "SHA|목록 없음 → 5090 값 $(wc -l < $T/sha256_5090.txt)개 기록 · 목록 자체 $(sha256sum < $T/sha256_5090.txt | cut -c1-12)"; fi
 [ $(cnt $GL) -eq 104 ] && [ $(ls $TK | wc -l) -eq 104 ] || { echo "GLB · 토큰 104 아님 — 멈춤"; exit 1; }
 Y=$T/yaw; mkdir -p $Y $T/clip
 wait_gpu_free t1
@@ -30,5 +31,5 @@ mgpy $PR/d1_clip.py --out $T/clip --dirs s1_p1_4090=$V/out/$E/render_R2 2>&1 | g
 cp $V/out/$E/values.txt $T/values_4090.txt; cp $V/out/$E/dist_perobj.csv $T/dist_perobj_4090.csv; cp $V/out/a4_s1_p1/dist_perobj.csv $T/dist_perobj_5090.csv 2>/dev/null
 cp $W/prism_a4/yaw/s1/yawsel.json $T/yawsel_5090_a4.json
 echo "CV|4090 | $(grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $V/out/$E/values.txt | tr -s ' \t\n' ' ') | $(date +%H:%M:%S)"
-(cd $W && tar cf $T/t1.tar prism_t1/values_4090.txt prism_t1/dist_perobj_*.csv prism_t1/yaw/yawsel.json prism_t1/yawsel_5090_a4.json prism_t1/clip $(ls fair_eval_dummy 2>/dev/null)) && (cd $V/out && tar rf $T/t1.tar $E/render_R2/*/0.png a4_s1_p1/render_R2/*/0.png 2>/dev/null)
+(cd $W && tar cf $T/t1.tar prism_t1/values_4090.txt prism_t1/sha256_5090.txt prism_t1/dist_perobj_*.csv prism_t1/yaw/yawsel.json prism_t1/yawsel_5090_a4.json prism_t1/clip) && (cd $V/out && tar rf $T/t1.tar $E/render_R2/*/0.png a4_s1_p1/render_R2/*/0.png 2>/dev/null)
 echo "=== T1_DONE $(date +%H:%M:%S)"
