@@ -9,7 +9,7 @@ ARGS=$($W/venv/bin/python - <<PY
 import torch, shlex
 a = torch.load('$CK', map_location='cpu', weights_only=False)['args']
 a.update(out_dir='$O', max_step=$STEPS, bank_in='sv', bank_c=256, bank_temp=1, p9_init='$CK', p9_freeze=1, save_steps='', save_every=1000, val_every=500 if $STEPS > 500 else $STEPS)
-for _k in ('resume', 'calib_bound', 'calib_renorm', 'vdim'): a.pop(_k, None)   # 계산값(인자 아님)
+import re; OK = set(re.findall(r"add_argument\('--(\w+)'", open('$PR/train_prism.py').read())) - {'resume'}; a = {k: v for k, v in a.items() if k in OK}   # train_prism 인자만 (계산값 v_res 등이 --v_res_basis 줄임으로 잘못 먹히지 않게)
 print(' '.join(f'--{k} {shlex.quote(str(v))}' for k, v in a.items() if v != ''))   # 빈 값은 기본값과 같아 뺌
 PY
 )
