@@ -1,7 +1,7 @@
 #!/bin/bash
 # 정성 먼저 (12-08, 총괄 전달 · 사용자 13:56 "오늘 보고용 정성을 먼저"): 세트마다 정성 그림용 31개(qual31.txt)만 방향 보정 → R2 뷰 0 렌더(1024, 평가와 같은 인자)
 #  정량 평가(run_a18_eval · run_q2_a19_g14)와 따로 돈다 — 31개뿐이라 GPU 0을 같이 써도 가벼움. 다른 사람 작업이 있으면 기다림
-#  p10 모드 = P-10 yawsel 그대로 (A-18), own 모드 = 자기 토큰 대 12방위 렌더 yawsel (A-19 · G-14) — 31개 GLB(+ own이면 토큰 31개)가 오면 시작
+#  p10 모드 = P-10 yawsel 그대로 (A-18), own 모드 = 자기 토큰 대 12방위 렌더 yawsel (A-19), ownp10 = P-10 토큰으로 12방위 yawsel (G-14: 같은 모델 토큰, 형상 출발점만 다름) — 31개 GLB(+ own이면 토큰 31개)가 오면 시작
 #  결과: $W/prism_qual31/<이름>/render/<uid>/0.png (+ yawsel.json), 세트마다 qual31_<이름>.tar
 # 사용: nohup bash .../run_qual31.sh <이름>=<세트 폴더>:<p10|own> ... > logs/qual31.log 2>&1 < /dev/null &
 SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh || exit 1
@@ -13,11 +13,11 @@ while [ ${#left[@]} -gt 0 ]; do
   next=()
   for it in "${left[@]}"; do N=${it%%=*}; r=${it#*=}; S=${r%%:*}; M=${r##*:}; G=$S; [ -d $S/gen ] && G=$S/gen
     n=0; for u in $(cat $Q); do [ -f $G/$u/$u.glb ] && n=$((n+1)); done
-    TK=$S/tokens; [ -d $TK ] || TK=$(dirname $S)/tokens; nt=0; [ $M = own ] && for u in $(cat $Q); do [ -f $TK/$u.npy ] && nt=$((nt+1)); done
-    if [ $n -lt 31 ] || { [ $M = own ] && [ $nt -lt 31 ]; }; then next+=("$it"); continue; fi
+    TK=$S/tokens; [ -d $TK ] || TK=$(dirname $S)/tokens; [ $M = ownp10 ] && TK=$W/prism_p10/in/tokens; nt=0; [ $M != p10 ] && for u in $(cat $Q); do [ -f $TK/$u.npy ] && nt=$((nt+1)); done
+    if [ $n -lt 31 ] || { [ $M != p10 ] && [ $nt -lt 31 ]; }; then next+=("$it"); continue; fi
     wait_gpu_free q31_$N; D=$O/$N; mkdir -p $D/sub $D/tok
     for u in $(cat $Q); do mkdir -p $D/sub/$u; ln -sfn $G/$u/$u.glb $D/sub/$u/$u.glb; done
-    if [ $M = own ]; then for u in $(cat $Q); do ln -sfn $TK/$u.npy $D/tok/$u.npy; done
+    if [ $M != p10 ]; then for u in $(cat $Q); do ln -sfn $TK/$u.npy $D/tok/$u.npy; done
       ls $D/sub/*/*.glb > $D/l12.txt
       $BL -b -t 4 -P $V/scripts/render.py -- --list $D/l12.txt --out_root $D/r12 --res 512 --light 8000 --camera_dist 1.5 --fov 56 \
         --views $(seq -s, 0 30 330 | sed 's/\([0-9]*\)/\1:30/g') --metallic0 2>&1 | grep -E "FAIL" | head -3
