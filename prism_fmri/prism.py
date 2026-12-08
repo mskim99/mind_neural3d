@@ -240,7 +240,7 @@ class Prism(nn.Module):
     """encoder: 피험자별 fMRI ViT 리스트 (n_subjects개, 고정). ViT · Semantic · Variational은 피험자마다 따로 (각자 자기 피험자 데이터로만 학습).
     공유: Temporal Stem · SV Encoder · Perceptive(Subject Projector · 피험자 분류 · FiLM) · Transformer Decoder."""
     def __init__(self, encoder, n_classes, n_subjects, d=1024, splits=(384, 384, 256), dc=768, n_query=1374, dec_layers=2, n_frames=10,
-                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, bank_in='perc', bank_in_dim=1152, app_in='all', sem_pool='attn', sem_block=0, v_patch=True, n_views=1, match_in='bank', match_in_dim=768, match_c=256, bri_head=False, g16_aux=False):
+                 sem_ch=512, sem_blocks=2, head_dim=256, var_mode='feat', arch='res', sem_clip='back', var_heads='csr', vdim=0, grl_v=False, img_head=False, film=True, remainder=False, dropout=0.0, lin_path=False, in_norm=False, feat_norm=False, vit_lin=0, mem='cat', sv_enc=True, v_center=False, v_pool=1, sem_loc=0, v_res=0, calib=False, shared_sv=False, calib_bound=0.0, calib_renorm=False, oracle_sil=False, sil_tmpl=False, lin_norm=False, csr_drop='', no_frame_emb=False, region_w=False, region_prior=None, rw_range=(0.1, 0.9), comp_sel=False, bank=0, bank_c=32, bank_lam=0.9, app_head=False, bank_temp=False, bank_in='perc', bank_in_dim=1152, app_in='all', sem_pool='attn', sem_block=0, v_patch=True, n_views=1, match_in='bank', match_in_dim=768, match_c=256, bri_head=False, g16_aux=False, g16v=''):
         super().__init__()
         assert mem in ('cat', 'branch'); self.mem = mem; self.v_center = bool(v_center) and mem == 'branch'   # 11-13 새 구조 (맨 위 설명)
         assert mem == 'cat' or sem_clip == 'front', 'mem branch는 sem_clip front에서만'
@@ -269,6 +269,15 @@ class Prism(nn.Module):
         self.app_head = bool(app_head)
         self.bri_head = bool(bri_head)
         self.g16_aux = bool(g16_aux)
+        self.g16v_mode = g16v
+        if g16v:   # 12-08 G-16d · e: 고정 ViT 특징 → 조건 토큰 머리 입력 (3갈래 밖 갈래 아님, query에 더함)
+            assert mem == 'branch', 'G-16d · e는 mem branch(디코더 query)에서만'
+            self.register_buffer('g16v_mu', torch.zeros(K, 1024)); self.register_buffer('g16v_sd', torch.ones(K, 1024))
+            self.g16v = nn.Sequential(nn.Linear(1024, dc), nn.LayerNorm(dc)); self.g16v_gate = nn.Parameter(torch.zeros(dc)); self.g16v_logT = nn.Parameter(torch.tensor(-2.659))
+            if g16v == 'd': self.g16v_head = nn.Sequential(nn.Linear(dc, 1024), nn.GELU(), nn.Linear(1024, 1024))
+            else:
+                self.g16v_pq = nn.Linear(dc, 256); self.g16v_pg = nn.Linear(1024, 256); self.g16v_cls = nn.Parameter(torch.zeros(1, 1, 256)); self.g16v_typ = nn.Parameter(torch.randn(2, 256) * 0.02)
+                self.g16v_match = nn.TransformerEncoder(nn.TransformerEncoderLayer(256, 4, 512, 0.1, batch_first=True, norm_first=True), 2); self.g16v_out = nn.Linear(256, 1)
         if self.g16_aux: self.g16 = nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1024), nn.GELU(), nn.Linear(1024, 1024)); self.g16_logT = nn.Parameter(torch.tensor(-2.659))   # 12-08 G-16: Mixed 풀링 → Uni3D 3D 형상 임베딩 (학습 보조, 추론에 안 씀), τ 처음 0.07
         if self.bri_head: self.bri = nn.Linear(768, 1)   # 12-08 A-19: Semantic 안 밝기 머리 (sem_vec 768 → 표준화한 GT 밝기 1)
         self.app_in = app_in   # 11-29 F-3: 'all' = Mixed 1024 전체(F-1) · 'v' = Variational 갈래 [384:768]만
@@ -474,6 +483,13 @@ class Prism(nn.Module):
         B, T = x.shape[:2]
         return e.forward_encoder_wo_pred(x.reshape(B * T, 1, 256, 256)).view(B, T, 257, -1)
 
+    def g16v_feat(self, v, subj):   # 12-08 G-16d · e: enc_vec [B, 1024] → 피험자별 train 표준화 → f [B, dc]
+        return self.g16v(((v.float() - self.g16v_mu[subj]) / self.g16v_sd[subj]).to(self.g16v[0].weight.dtype))
+
+    def g16v_match_logit(self, q, g):   # e: [cls, query, GT 형상] self-attention → 같은 물체 로짓
+        t = torch.stack([q + self.g16v_typ[0], g + self.g16v_typ[1]], 1); t = torch.cat([self.g16v_cls.expand(len(q), -1, -1), t], 1)
+        return self.g16v_out(self.g16v_match(t)[:, 0]).squeeze(-1)
+
     def encode_frames(self, fmri, subj):
         """fmri [B, T, 256, 256] → ViT 토큰 [B, T, 257, 1024] (피험자마다 자기 ViT)."""
         if self.in_norm:
@@ -631,6 +647,7 @@ class Prism(nn.Module):
                 ms = ms * (1 + gamma[:, None]) + beta[:, None]
                 if mv is not None: mv = mv * (1 + gamma[:, None]) + beta[:, None]
             x = self.query.expand(B, -1, -1)
+            if self.g16v_mode: f16 = self.g16v_feat(enc_vec, subj); out['g16v_f'] = f16; x = x + (self.g16v_gate * f16.to(self.g16v_gate.dtype))[:, None]   # 12-08 G-16d · e (gate 0 → P-10 그대로에서 시작)
             vb = vbias if hasattr(self, 'rw') and var_override is None else None
             V = self.n_views if (self.n_views > 1 and view_idx is None) else 1
             if self.n_views > 1:   # G-12: 뷰 번호 임베딩 (뷰 전부 = 메모리를 V번 되풀이, 표본마다 하나 = 그 뷰 임베딩만)
@@ -684,7 +701,7 @@ def build_from_ckpt(ck, repo):
                   calib=bool(int(args.get('calib', 0) or 0)), shared_sv=bool(int(args.get('shared_sv', 0) or 0)),
                   calib_bound=float(args.get('calib_bound', 0) or 0), calib_renorm=bool(int(args.get('calib_renorm', 0) or 0)), oracle_sil=bool(args.get('oracle_sil', '') or ''), sil_tmpl=bool(args.get('sil_tmpl', '') or ''), lin_norm=bool(int(args.get('lin_norm', 0) or 0)), csr_drop=args.get('csr_drop', '') or '', no_frame_emb=bool(int(args.get('no_frame_emb', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
-                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), bank_in=args.get('bank_in', 'perc') or 'perc', app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))), n_views=int(args.get('tok_views', 1) or 1), match_in=args.get('match_in', 'bank') or 'bank', bri_head=float(args.get('lam_bri', 0) or 0) > 0, g16_aux=float(args.get('lam_3d', 0) or 0) > 0)
+                  app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), bank_in=args.get('bank_in', 'perc') or 'perc', app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))), n_views=int(args.get('tok_views', 1) or 1), match_in=args.get('match_in', 'bank') or 'bank', bri_head=float(args.get('lam_bri', 0) or 0) > 0, g16_aux=float(args.get('lam_3d', 0) or 0) > 0 and not args.get('g16v', ''), g16v=args.get('g16v', '') or '')
     check_load(model, ck['model'])
     return model
 

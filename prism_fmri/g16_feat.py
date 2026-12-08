@@ -18,7 +18,7 @@ for sub in a.subs.split(','):
             ks = ids[i:i + 16]; x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, sub, 'npy_data', k + '.npy')).astype(np.float32)[FR] for k in ks])).cuda()
             sj = torch.full((len(ks),), si, dtype=torch.long, device='cuda'); fi = torch.tensor(FR).expand(len(ks), -1).cuda()
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16): out = model(x, fi, sj, perceptive_override=None, sil=None)
-            o['trunk'].append(H['mix']); o['sem'].append(out['sem_vec'].float().cpu()); o['var'].append(out['var_vec'].float().cpu())
+            o['trunk'].append(out['g16v_f'].float().cpu() if 'g16v_f' in out else H['mix']); o['sem'].append(out['sem_vec'].float().cpu()); o['var'].append(out['var_vec'].float().cpu())
         for k, v in o.items(): R[f'{k}_{tag}'] = torch.cat(v).numpy().astype(np.float32)
         R[f'name_{tag}'] = np.array(ids)
     np.savez(f'{a.out}/feat/{sub}.npz', **R); print(sub, R['trunk_tr'].shape, flush=True)
