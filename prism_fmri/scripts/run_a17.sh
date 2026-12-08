@@ -58,7 +58,7 @@ echo "EVAL|㉠ start|$(date +%H:%M:%S)"
 [ -f $V/out/a17_g/values.txt ] || bash $V/run_eval.sh a17_g $T/glb_g glb 0 > $F/logs/eval_a17_g.log 2>&1
 echo "CV|a17_g | $(grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $V/out/a17_g/values.txt | tr -s ' \t\n' ' ') | $(date +%H:%M:%S)"
 O=$V/out/a17_h; mkdir -p $O/logs
-cut -d/ -f2 $V/core_test_list.txt | tr -d '' | sed '/^$/d' > $O/keys.txt; awk -v d=$T/glb_h '{print d"/"$1"/"$1".glb"}' $O/keys.txt > $O/list.txt
+cut -d/ -f2 $V/core_test_list.txt | tr -d '\r' | sed '/^$/d' > $O/keys.txt; awk -v d=$T/glb_h '{print d"/"$1"/"$1".glb"}' $O/keys.txt > $O/list.txt
 if [ ! -f $O/tex_R2.json ]; then (export CUDA_VISIBLE_DEVICES=0; rend $O/list.txt $O/render_R2 1024 --metallic0)
   $FE_PY $V/scripts/tex.py --pred $O/render_R2 --gt $V/gt_render/R2 --keys $O/keys.txt --out $O/tex_R2.json > $O/logs/tex_R2.log 2>&1; fi
 echo "CV|a17_h | $(cat $O/tex_R2.json | tr -d '\n' | head -c 400) | $(date +%H:%M:%S)"
