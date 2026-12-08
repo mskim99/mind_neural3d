@@ -1,5 +1,6 @@
 #!/bin/bash
 # N-1 G-14판 (12-08, 사용자 14:31 변경: P-10 + G-14 출발점 위에서 seed): 출발점 = 검색 train GT 구조 잠재(prism_n1/zgt, t0 0.5, --ss_init), seed 42 = 4090 G-14 r05 세트, 0 · 1 · 2 = 5090 생성
+# 14:4x: 생성은 8개씩, 그 사이 G-14 · A-19 정성 31개가 기다리면 그쪽 먼저(사용자 14:13 G-14 정성 최우선), yawsel 전 여유 16 GB
 # (이전 설명) P-10 1번 test — seed 42(P-10) + 0 · 1 · 2 후보, fMRI 예측(Semantic sem_clip)과 CLIP 이미지 cos가 가장 큰 후보를 고름 (GT 안 봄, 학습 없음)
 #  생성 = P-10 생성과 같은 인자(P-10 토큰 · prompt_text · steer, 얼린 TRELLIS), seed만 다름. 생성은 gpu_heavy.lock(평가 LPIPS와 같은 잠금)으로 겹치지 않게
 #  ① qual: 정성 31개(qual31.txt) 먼저 → 후보 12방위 렌더 → 점수 · 고르기 → 후보마다 자기 yawsel(P-10 토큰) → R2 뷰 0 렌더(그림용)
@@ -16,19 +17,25 @@ $PY -c "import json,os; L=sorted(f[:-4] for f in os.listdir('$W/prism_n1/zgt') i
 while pgrep -f "run_n1.sh" > /dev/null; do sleep 30; done   # 이전 P-10판 N-1이 사용자 손으로 꺼진 뒤
 echo "=== N-1 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h)"
 tr -d '\r' < $W/qual31.txt > $T/q31.txt; ls $P10/in/tokens | sed 's/\.npy$//' | sort > $T/all.txt; sort $T/q31.txt | comm -23 $T/all.txt - > $T/rest73.txt; wc -l $T/q31.txt $T/rest73.txt | head -2
+qpend() { local S n; for S in $W/prism_g14/in/*/ $W/prism_a19/in/a19/; do [ -d $S ] || continue; local s=$(basename $S) q=g14_$(basename $S); [ $s = a19 ] && q=a19
+    n=$(for u in $(cat $T/q31.txt); do [ -f $S/$u/$u.glb ] && echo x; done | wc -l)
+    [ $n -ge 31 ] && [ $(ls $W/prism_qual31/$q/render/*/0.png 2>/dev/null | wc -l) -lt 31 ] && return 0; done; return 1; }   # 정성 31개가 와 있는데 아직 안 끝났으면 0
 phase() { local L=$1 TAG=$2
+  split -l 8 -d $L $T/chunk_${TAG}_
   for s in 0 1 2; do
     n=$(for u in $(cat $L); do [ -f $T/gen_s$s/$u/$u.glb ] && echo x; done | wc -l); [ $n -ge $(wc -l < $L) ] && continue
-    wait_gpu_free n1_gen; freewait 24000
     echo "GEN|$TAG|seed $s|시작 $(date +%H:%M:%S)"
-    mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $P10/in/tokens --gen_names $L --slat_text $P10/in/in/prompt_text.json --slat_steer $P10/in/in/steer.json --text_model $TM --seed $s --save_occ 1 --ss_init $T/ss_init.json --out $T/gen_s$s > $T/gen_s${s}_$TAG.log 2>&1
+    for CK in $T/chunk_${TAG}_*; do
+    while qpend; do sleep 30; done; wait_gpu_free n1_gen; freewait 24000
+    mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $P10/in/tokens --gen_names $CK --slat_text $P10/in/in/prompt_text.json --slat_steer $P10/in/in/steer.json --text_model $TM --seed $s --save_occ 1 --ss_init $T/ss_init.json --out $T/gen_s$s >> $T/gen_s${s}_$TAG.log 2>&1
+    done
     echo "GEN|$TAG|seed $s|$(for u in $(cat $L); do [ -f $T/gen_s$s/$u/$u.glb ] && echo x; done | wc -l) / $(wc -l < $L)|$(date +%H:%M:%S)"
   done
   until [ $(for u in $(cat $L); do [ -f $G42/$u/$u.glb ] && echo x; done | wc -l) -ge $(wc -l < $L) ]; do sleep 60; done   # seed 42 = 4090 G-14 r05
   for s in 42 0 1 2; do D=$T/gen_s$s; [ $s = 42 ] && D=$G42; for u in $(cat $L); do echo $D/$u/$u.glb; done > $T/l12_s${s}_$TAG.txt; R12 $T/l12_s${s}_$TAG.txt $T/r12_s$s; done
   $PY $PR/n1_score.py --comp $W/prism_n1/p10_components.npz --names $L --cand 42=$T/r12_s42 0=$T/r12_s0 1=$T/r12_s1 2=$T/r12_s2 --out $T/score_$TAG.json | grep -E "N1_SCORE_DONE|Error"
   for s in 42 0 1 2; do mkdir -p $T/tok_$TAG; for u in $(cat $L); do ln -sfn $P10/in/tokens/$u.npy $T/tok_$TAG/$u.npy; done
-    freewait 6000; mgpy $PR/trellis_tools.py yawsel --frames $T/r12_s$s --pred $T/tok_$TAG --out $T/ys_s${s}_$TAG --nview 12 | grep -E "YAWSEL_DONE|Error"; done
+    while qpend; do sleep 30; done; freewait 16000; mgpy $PR/trellis_tools.py yawsel --frames $T/r12_s$s --pred $T/tok_$TAG --out $T/ys_s${s}_$TAG --nview 12 | grep -E "YAWSEL_DONE|Error"; done
 }
 # ① 정성 31개
 phase $T/q31.txt q31
