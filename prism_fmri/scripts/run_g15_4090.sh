@@ -8,6 +8,7 @@ while [ $(nvidia-smi -i $CUDA_VISIBLE_DEVICES --query-gpu=memory.used --format=c
 echo "=== G-15 시작 $(date '+%m-%d %H:%M:%S') | GPU $CUDA_VISIBLE_DEVICES | 코드 $(cd $PR && git log -1 --format=%h)"
 [ -f $G/feat_s1.npz ] || (cd $W/MinD-3D && $W/venv/bin/python $PR/g15_feat.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --sub sub-0001 --out $G/feat_s1.npz) 2>&1 | grep -aE "train|test|DONE|Error|Traceback"
 C="--feat $G/feat_s1.npz --zgt $W/prism_v4/zgt --tgt $W/data/shape_targets --trellis_repo $MG/repo/third_party/TRELLIS"
-mgpy $PR/g15_train.py $C --out $G/smoke --steps 20 --val_every 20 2>&1 | grep -aE "^\[G-15\]|^step|G15_TEST|Error|Traceback" || exit 1
-grep -q G15_TEST <(mgpy $PR/g15_train.py $C --out $G/run --steps ${STEPS:-3000} 2>&1 | tee $G/logs/train.log | grep -aE "^\[G-15\]|^step|G15_TEST|Error|Traceback")
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
+mgpy $PR/g15_train.py $C --out $G/smoke --steps 20 --val_every 20 > $G/logs/smoke.log 2>&1; grep -aE "^\[G-15\]|^step|G15_TEST|Error" $G/logs/smoke.log; grep -q G15_TEST $G/logs/smoke.log || { echo "스모크 실패 — 멈춤"; exit 1; }
+mgpy $PR/g15_train.py $C --out $G/run --steps ${STEPS:-3000} > $G/logs/train.log 2>&1; grep -aE "^\[G-15\]|^step|G15_TEST|Error" $G/logs/train.log | tail -20
 echo "=== G15_TRAIN_DONE $(date '+%m-%d %H:%M:%S')"

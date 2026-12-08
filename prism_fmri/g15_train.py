@@ -5,7 +5,7 @@
 import os, sys, glob, json, time, argparse, numpy as np
 p = argparse.ArgumentParser()
 for k in ('feat', 'zgt', 'tgt', 'out', 'trellis_repo'): p.add_argument('--' + k, required=True)
-p.add_argument('--k', type=int, default=16); p.add_argument('--steps', type=int, default=3000); p.add_argument('--bs', type=int, default=16); p.add_argument('--lr', type=float, default=3e-4)
+p.add_argument('--k', type=int, default=16); p.add_argument('--steps', type=int, default=3000); p.add_argument('--bs', type=int, default=8); p.add_argument('--lr', type=float, default=3e-4)
 p.add_argument('--wd', type=float, default=0.05); p.add_argument('--drop', type=float, default=0.2); p.add_argument('--val_every', type=int, default=200); p.add_argument('--ntop', type=int, default=6824)
 a = p.parse_args(); os.makedirs(f'{a.out}/test_prior', exist_ok=True); os.makedirs(f'{a.out}/val_prior', exist_ok=True)
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers')
@@ -33,7 +33,7 @@ class Head(nn.Module):
     def forward(s, x):
         x = s.ln(x.float()); p = s.att(s.q.expand(len(x), -1, -1), x, x, need_weights=False)[0][:, 0]; return s.mlp(p), s.logT.exp()
 H = Head(drop=a.drop).to(dev); opt = torch.optim.AdamW(H.parameters(), lr=a.lr, weight_decay=a.wd)
-sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.steps, pct_start=0.05)
+sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.steps, pct_start=max(0.05, 3 / a.steps))
 def prior(x, self_idx=None):
     lg, T = H(x)
     if self_idx is not None: lg = lg.clone(); lg[torch.arange(len(lg), device=dev), self_idx] = -1e9   # 자기 고르기 방지
