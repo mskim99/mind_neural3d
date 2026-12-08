@@ -188,7 +188,10 @@ def set_steer(name):
     st = STEER.get(name); _smp.__dict__.pop('_inference_model', None)
     if not st: return
     br = [b for b in (st['branches'] if 'branches' in st else [st]) if 'plus' in b or 'img_plus' in b]
-    br = [b for b in br if float(b.get('alpha', 0)) != 0 or b.get('part_alpha')]   # V-18: 갈래 여러 개 (하나면 종전과 같은 계산) / A-1: part_alpha 있으면 alpha 없어도 됨
+    _need = {int(b['ortho_to']) for b in br if 'ortho_to' in b}   # 12-08 A-18: ortho_to(같은 branches 목록의 번호)가 가리키는 갈래는 α = 0이어도 방향 계산용으로 남김
+    _oi = {id(b): i for i, b in enumerate(br)}
+    br = [b for i, b in enumerate(br) if float(b.get('alpha', 0)) != 0 or b.get('part_alpha') or i in _need]   # V-18: 갈래 여러 개 (하나면 종전과 같은 계산) / A-1: part_alpha 있으면 alpha 없어도 됨
+    _pos = {_oi[id(b)]: j for j, b in enumerate(br)}; ORTH = [(_pos[int(b['ortho_to'])] if 'ortho_to' in b else None) for b in br]
     PP = [TP.encode_text([x]) for x in st.get('part_prompts', [])]   # A-1 ⓓ: 부위마다 기본 문장 (위 칸부터), 속도를 부위 마스크로 섞음
     if not br and not PP: return
     BR = [(('img', [img_cond(*x) for x in b['img_plus']], [img_cond(*x) for x in b['img_minus']]) if 'img_plus' in b else ('txt', TP.encode_text([b['plus']]), TP.encode_text([b['minus']])),
@@ -204,6 +207,7 @@ def set_steer(name):
         else:
             v = _base_inf(_smp, model, x_t, t, cond, **kw)
         kw2 = {k: x for k, x in kw.items() if k not in ('neg_cond', 'cfg_strength', 'cfg_interval')}
+        DD = []
         for j, ((kind, cp, cm), al, pa) in enumerate(BR):
             if kind == 'txt': d = _FES._inference_model(_smp, model, x_t, t, cp, **kw2) - _FES._inference_model(_smp, model, x_t, t, cm, **kw2)
             else:   # SparseTensor는 0 + 와 나누기를 피함 (기존 코드가 쓰는 − · × 만)
@@ -211,8 +215,15 @@ def set_steer(name):
                 for p_, m_ in zip(cp, cm):
                     e = _FES._inference_model(_smp, FMI, x_t, t, p_, **kw2) - _FES._inference_model(_smp, FMI, x_t, t, m_, **kw2); d = e if d is None else d + e
                 d = d * (1.0 / len(cp))
+            DD.append(d)
+        for j, ((kind, cp, cm), al, pa) in enumerate(BR):
+            d = DD[j]; _cos = None
+            if ORTH[j] is not None:   # 12-08 A-18: 이 갈래 방향에서 ORTH[j] 갈래 방향 성분을 뺌 (step마다, 복셀 · 채널 전체를 펼친 벡터 기준)
+                _s, _b = d.feats.float(), DD[ORTH[j]].feats.float(); _sb = (_s * _b).sum(); _cos = float(_sb / (_s.norm() * _b.norm() + 1e-12))
+                d = d.replace((_s - _sb / (_b * _b).sum().clamp_min(1e-12) * _b).to(d.feats.dtype))
+            if al == 0 and not pa: continue   # 방향 계산용으로만 남긴 갈래
             if NLOG is not None:
-                NLOG.write(json.dumps({'tag': CUR.get('tag'), 'name': name, 'br': j, 'kind': kind, 't': round(float(t), 4), 'd': float(d.feats.float().norm()), 'v': float(v.feats.float().norm())}) + chr(10)); NLOG.flush()
+                NLOG.write(json.dumps({'tag': CUR.get('tag'), 'name': name, 'br': j, 'kind': kind, 't': round(float(t), 4), 'd': float(d.feats.float().norm()), 'v': float(v.feats.float().norm()), **({'cos': round(_cos, 4)} if _cos is not None else {})}) + chr(10)); NLOG.flush()
             if pa:   # A-1 ⓒ: 부위마다 α (위 칸부터) — v = v₀ + Σ_p M(p) α_p (v⁺ − v⁻)
                 w = torch.tensor(pa, dtype=d.feats.dtype, device=d.feats.device)[part_idx(x_t, len(pa))]
                 v = v.replace(v.feats + d.feats * (w * al)[:, None])
