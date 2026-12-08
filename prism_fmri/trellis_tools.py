@@ -60,7 +60,7 @@ p.add_argument('--pool', type=int, default=0)   # dino: 1이면 토큰 [1374, 10
 p.add_argument('--thr', type=int, default=235)   # dino: 물체 알파 문턱값 min(RGB) < thr (11-28 V-8 ㉣: 16×16 흐릿한 그림은 물체가 옅어 245)
 p.add_argument('--alpha_frames', default='')   # 12-07 A-14: dino에서 물체 알파(min RGB < thr)를 이 폴더의 같은 그림(예: 원본 컬러 프레임)으로 잼 — 흑백으로 바꾼 그림도 원본과 같은 물체 영역. 비우면 지금 동작
 p.add_argument('--rembg', type=int, default=0)   # dino: 1이면 흰 배경 문턱값 대신 TRELLIS preprocess_image의 rembg로 배경 제거 (unCLIP 생성 이미지용, 11-09)
-p.add_argument('--ss_init', default='')   # 12-08 G-14: {이름: {"z": 형상 잠재 [8,16³] npy, "t0": t0}} — 그 물체는 형상 flow를 z_t0 = (1 − t0) z + (σ_min + (1 − σ_min) t0) ε에서 시작해 t0 → 0만 원래 조건 · CFG · step 비율로 적분 (sdedit와 같은 시간 정의). 없는 이름은 종전 그대로
+p.add_argument('--ss_init', default='')   # 12-08 G-14 · N-1 (5090: 같은 출발점 위 seed 여러 개): {이름: {"z": 형상 잠재 [8,16³] npy, "t0": t0}} — 그 물체는 형상 flow를 z_t0 = (1 − t0) z + (σ_min + (1 − σ_min) t0) ε에서 시작해 t0 → 0만 원래 조건 · CFG · step 비율로 적분 (sdedit와 같은 시간 정의). 없는 이름은 종전 그대로
 p.add_argument('--ss_z', default='')   # gen (11-10, B 3단계): 1단계(형상)를 건너뛰고 이 폴더의 형상 잠재 z [8,16³] → 디코더 > 0 → coords. 외형은 --slat_text 필수, 각 z 옆 흰 배경 스냅샷 png도 저장
 p.add_argument('--ss_noise', default='cuda', choices=['cuda', 'cpu'])   # ss (11-12, 판정 1c): cpu면 TRELLIS sample_sparse_structure처럼 CPU에서 noise를 뽑아 옮김 → bs 1 · 같은 seed면 gen의 1단계 z와 같음
 p.add_argument('--z32', type=int, default=0)   # ss: 1이면 z를 fp16으로 줄이지 않고 그대로 저장 (V-4c, --pred 경로와 같은 점유를 얻으려고)
