@@ -82,7 +82,7 @@ def evaluate(x, g, self_idx=None):
         lg, T = H(x[s:s + 16]); w, i, _ = weights(lg, T, False, None if self_idx is None else self_idx[s:s + 16]); z = zprior(w, i); dl = dec_logit(z)
         R['gt0'].append(iou(occ(dl, 'gt0'), g[s:s + 16])); R['top'].append(iou(occ(dl, 'top'), g[s:s + 16])); R['wmax'].append(w.max(1).values); R['top1'].append(i[:, 0]); R['z'].append(z.cpu()); R['ent'].append(-(w * w.clamp_min(1e-12).log()).sum(1) / np.log(a.k))
     H.train(); return {k: torch.cat(v) for k, v in R.items()}
-log = open(f'{a.out}/log.csv', 'w'); log.write('step,loss,dice,bce,kl,val_gt0,val_top,val_wmax,T\n'); dg = open(f'{a.out}/diag.csv', 'w') if a.diag else None
+log = open(f'{a.out}/log.csv' if not a.eval_only else os.devnull, 'w'); log.write('step,loss,dice,bce,kl,val_gt0,val_top,val_wmax,T\n'); dg = open(f'{a.out}/diag.csv', 'w') if a.diag else None
 if dg: dg.write('step,grad_last,grad_first,dec_lmin,dec_lmax,dec_lmean,dice,bce,kl,wmax\n')
 best = -1; acc = {'loss': [], 'dice': [], 'bce': [], 'kl': [], 'nce': []}; vidx = torch.from_numpy(VAL).to(dev)
 for step in range(1, (0 if a.eval_only else a.steps) + 1):
@@ -108,7 +108,7 @@ for step in range(1, (0 if a.eval_only else a.steps) + 1):
 H.load_state_dict(torch.load(f'{a.out}/head.pt')['head']); e = evaluate(Xte, Gte)
 for j, u in enumerate(nte): np.save(f'{a.out}/test_prior/{u}.npy', e['z'][j].numpy())
 t1 = e['top1']; A = {'input': a.input, 'prior_gt0': float(e['gt0'].mean()), 'prior_top': float(e['top'].mean()), 'wmax': float(e['wmax'].mean()), 'best_step': int(torch.load(f'{a.out}/head.pt')['step']),
-     'best_val_top': best, 'top1_same_cat': float(np.mean([Bc[int(t)] == c for t, c in zip(t1, cte)])), 'top1_unique': int(len(set(int(t) for t in t1))), 'top1_iou': float(iou(G[t1], Gte).mean()), 'tau_q': TAUQ,
+     'best_val_top': best if not a.eval_only else (json.load(open(f'{a.out}/test.json'))['best_val_top'] if os.path.exists(f'{a.out}/test.json') else -1), 'top1_same_cat': float(np.mean([Bc[int(t)] == c for t, c in zip(t1, cte)])), 'top1_unique': int(len(set(int(t) for t in t1))), 'top1_iou': float(iou(G[t1], Gte).mean()), 'tau_q': TAUQ,
      'per': {u: {'iou_gt0': float(e['gt0'][j]), 'iou_top': float(e['top'][j]), 'wmax': float(e['wmax'][j]), 'top1': BU[int(t1[j])], 'top1_cat': Bc[int(t1[j])]} for j, u in enumerate(nte)}}
 json.dump(A, open(f'{a.out}/test.json', 'w'), indent=0)
 t0s = (a.tmin + (a.tmax - a.tmin) * e['ent'].clamp(0, 1)).cpu().numpy()   # 16:56: 물체별 t0 = f(w)
