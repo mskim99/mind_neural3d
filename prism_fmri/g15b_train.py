@@ -12,6 +12,7 @@ p.add_argument('--k', type=int, default=16); p.add_argument('--steps', type=int,
 p.add_argument('--wd', type=float, default=0.05); p.add_argument('--drop', type=float, default=0.2); p.add_argument('--val_every', type=int, default=200); p.add_argument('--ntop', type=int, default=6824)
 p.add_argument('--kl', type=float, default=1.0); p.add_argument('--full_frac', type=float, default=0.5); p.add_argument('--seg', type=float, default=1.0)   # seg = Dice + BCE 가중치
 p.add_argument('--diag', type=int, default=0)
+p.add_argument('--nce', type=float, default=0.0); p.add_argument('--nce_bs', type=int, default=64)   # 16:27 추가(ConnecToMind2식): 머리 임베딩 ↔ GT 3D 임베딩(GT 구조 잠재 PCA 64) 대칭 InfoNCE, 배치 안 다른 물체가 음성, 학습 τ. 디코더 없이 따로 큰 배치
 a = p.parse_args(); os.makedirs(f'{a.out}/test_prior', exist_ok=True)
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers')
 import torch, torch.nn as nn, torch.nn.functional as F
@@ -35,6 +36,7 @@ elif a.input == 'pca':
 else:
     sub = 'dino' if a.input == 'dino' else 'clipimg'; ld = lambda u: (lambda t: t.mean(0) if t.ndim == 2 else t)(np.load(f'{a.tgt}/{sub}/{u}.npy').astype(np.float32))
     X, Xte = np.stack([ld(u) for u in BU]), np.stack([ld(u) for u in nte])
+_Zf = Zn.reshape(len(BU), -1).astype(np.float64); _mu = _Zf.mean(0); _Vt = np.linalg.svd(_Zf - _mu, full_matrices=False)[2][:64]; P64 = torch.from_numpy(((_Zf - _mu) @ _Vt.T).astype(np.float32)).to(dev); P64 = (P64 - P64.mean(0)) / (P64.std(0) + 1e-6)   # GT 3D 임베딩 입력
 X = torch.from_numpy(np.asarray(X)).float().to(dev); Xte = torch.from_numpy(np.asarray(Xte)).float().to(dev); TOK = X.ndim == 3
 if not TOK: m_, s_ = X.mean(0, keepdim=True), X.std(0, keepdim=True) + 1e-6; X, Xte = (X - m_) / s_, (Xte - m_) / s_   # 벡터 입력은 train으로 표준화
 def gt(u):
@@ -51,10 +53,11 @@ class Head(nn.Module):
         super().__init__(); s.tok = TOK; s.ln = nn.LayerNorm(d)
         if TOK: s.q = nn.Parameter(torch.randn(1, 1, d) * 0.02); s.att = nn.MultiheadAttention(d, 8, batch_first=True)
         s.mlp = nn.Sequential(nn.LayerNorm(d), nn.Dropout(drop), nn.Linear(d, h), nn.GELU(), nn.Dropout(drop), nn.Linear(h, n)); s.logT = nn.Parameter(torch.zeros(()))
+        s.pe = nn.Sequential(nn.Linear(d, 256)); s.ge = nn.Sequential(nn.Linear(64, 256), nn.GELU(), nn.Linear(256, 256)); s.logTn = nn.Parameter(torch.tensor(np.log(0.07), dtype=torch.float32))   # 대조용 (nce > 0일 때만 손실에 씀)
     def forward(s, x):
         x = s.ln(x.float())
         if s.tok: x = s.att(s.q.expand(len(x), -1, -1), x, x, need_weights=False)[0][:, 0]
-        return s.mlp(x), s.logT.exp()
+        s.emb = x; return s.mlp(x), s.logT.exp()
 H = Head(X.shape[-1], drop=a.drop).to(dev); opt = torch.optim.AdamW(H.parameters(), lr=a.lr, weight_decay=a.wd)
 sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.steps, pct_start=max(0.05, 3 / a.steps))
 def weights(lg, T, full, self_idx=None):
@@ -80,21 +83,25 @@ def evaluate(x, g, self_idx=None):
     H.train(); return {k: torch.cat(v) for k, v in R.items()}
 log = open(f'{a.out}/log.csv', 'w'); log.write('step,loss,dice,bce,kl,val_gt0,val_top,val_wmax,T\n'); dg = open(f'{a.out}/diag.csv', 'w') if a.diag else None
 if dg: dg.write('step,grad_last,grad_first,dec_lmin,dec_lmax,dec_lmean,dice,bce,kl,wmax\n')
-best = -1; acc = {'loss': [], 'dice': [], 'bce': [], 'kl': []}; vidx = torch.from_numpy(VAL).to(dev)
+best = -1; acc = {'loss': [], 'dice': [], 'bce': [], 'kl': [], 'nce': []}; vidx = torch.from_numpy(VAL).to(dev)
 for step in range(1, a.steps + 1):
     b = torch.from_numpy(rng.choice(TRN, a.bs, replace=False)).to(dev); full = step <= a.full_frac * a.steps
     lg, T = H(X[b]); w, i, lgm = weights(lg, T, full, b); dl = dec_logit(zprior(w, i)); dice, bce = seg_loss(dl, G[b])
     kl = (Q[b] * (Q[b].clamp_min(1e-12).log() - F.log_softmax(lgm / T, 1))).sum(1).mean() if a.kl > 0 else torch.zeros((), device=dev)
-    L = a.seg * (dice + bce) + a.kl * kl; opt.zero_grad(); L.backward()
+    nce = torch.zeros((), device=dev)
+    if a.nce > 0:   # 대칭 InfoNCE: 머리 임베딩(풀링한 입력) ↔ 그 물체 GT 3D 임베딩, 배치 안 다른 물체가 음성
+        bn = torch.from_numpy(rng.choice(TRN, a.nce_bs, replace=False)).to(dev); H(X[bn]); e1 = F.normalize(H.pe(H.emb), dim=-1); e2 = F.normalize(H.ge(P64[bn]), dim=-1)
+        lgn = e1 @ e2.T / H.logTn.exp().clamp_min(0.01); yy = torch.arange(len(bn), device=dev); nce = (F.cross_entropy(lgn, yy) + F.cross_entropy(lgn.T, yy)) / 2
+    L = a.seg * (dice + bce) + a.kl * kl + a.nce * nce; opt.zero_grad(); L.backward()
     if dg and step <= a.diag:
         gl = float(H.mlp[-1].weight.grad.norm()); gf = float(H.mlp[2].weight.grad.norm())
         dg.write(f'{step},{gl:.3e},{gf:.3e},{float(dl.min()):.2f},{float(dl.max()):.2f},{float(dl.mean()):.2f},{float(dice):.4f},{float(bce):.4f},{float(kl):.4f},{float(w.max(1).values.mean()):.3f}\n'); dg.flush()
     opt.step(); sched.step()
-    for k_, v_ in (('loss', L), ('dice', dice), ('bce', bce), ('kl', kl)): acc[k_].append(float(v_))
+    for k_, v_ in (('loss', L), ('dice', dice), ('bce', bce), ('kl', kl), ('nce', nce)): acc[k_].append(float(v_))
     if step % a.val_every == 0 or step == a.steps:
         e = evaluate(X[vidx], G[vidx], vidx); v0, vt = float(e['gt0'].mean()), float(e['top'].mean())
         log.write(f'{step},' + ','.join(f'{np.mean(acc[k_]):.4f}' for k_ in ('loss', 'dice', 'bce', 'kl')) + f',{v0:.4f},{vt:.4f},{float(e["wmax"].mean()):.3f},{float(H.logT.exp()):.3f}\n'); log.flush()
-        print(f'step {step} · 손실 {np.mean(acc["loss"]):.4f} (Dice {np.mean(acc["dice"]):.3f} · BCE {np.mean(acc["bce"]):.3f} · KL {np.mean(acc["kl"]):.3f}) · 검증 IoU >0 {v0:.4f} · 상위칸 {vt:.4f} · 최대 w {float(e["wmax"].mean()):.3f} | {time.time() - T0:.0f}s', flush=True)
+        print(f'step {step} · 손실 {np.mean(acc["loss"]):.4f} (Dice {np.mean(acc["dice"]):.3f} · BCE {np.mean(acc["bce"]):.3f} · KL {np.mean(acc["kl"]):.3f} · NCE {np.mean(acc["nce"]):.3f}) · 검증 IoU >0 {v0:.4f} · 상위칸 {vt:.4f} · 최대 w {float(e["wmax"].mean()):.3f} | {time.time() - T0:.0f}s', flush=True)
         acc = {k_: [] for k_ in acc}
         if vt > best: best = vt; torch.save({'head': H.state_dict(), 'step': step, 'args': vars(a)}, f'{a.out}/head.pt')
 H.load_state_dict(torch.load(f'{a.out}/head.pt')['head']); e = evaluate(Xte, Gte)
