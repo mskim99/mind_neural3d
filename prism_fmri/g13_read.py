@@ -20,18 +20,22 @@ snaps = sorted(glob.glob(os.path.join(os.environ.get('HF_HOME', ''), 'hub', 'mod
 assert snaps, 'HF 캐시에 TRELLIS-image-large 없음'
 dec = TM.from_pretrained(os.path.join(os.path.dirname(snaps[-1]), 'ckpts', 'ss_dec_conv3d_16l8_fp16')).cuda().eval()
 dev = 'cuda'; KS = [int(k) for k in a.ks.split(',')]; FEATS = ['trunk', 'sem', 'var', 'cat', 'ctx']
-LAMS = (0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0)
+LAMS = (0.001, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0, 300.0)
 FIVE = [l.split()[0] for l in open(a.five) if l.strip()]
 
-def gt_occ(u):
+def gt_occ(u):   # noqa
     g = np.unpackbits(np.load(f'{a.tgt}/voxels/{u}.npy'))[: 64 ** 3].reshape(64, 64, 64).astype(bool)
     return np.flip(g.transpose(0, 2, 1), axis=1)            # (x, y, z) → (x, −z, y) = encz와 같음
+NTOP = None   # 12-08 고침: 평균 쪽으로 줄어든 잠재(릿지 예측 · 범주 평균)는 디코더 > 0이면 거의 비어 IoU가 0이 됨
+               # → 모든 행에 같은 규칙: 로짓 상위 NTOP개 칸 = 점유 (NTOP = 피험자 train GT 점유 칸 수 중앙값, test 정보 안 씀). > 0 결과도 같이 남김
 @torch.no_grad()
-def decode(Z):   # Z [n, 32768] → 점유 [n, 64, 64, 64] bool
+def decode(Z, top=True):   # Z [n, 32768] → 점유 [n, 64, 64, 64] bool
     out = []
     for i in range(0, len(Z), 16):
-        z = torch.as_tensor(Z[i:i + 16], dtype=torch.float32, device=dev).view(-1, 8, 16, 16, 16)
-        out.append((dec(z)[:, 0] > 0).cpu().numpy())
+        z = torch.as_tensor(Z[i:i + 16], dtype=torch.float32, device=dev).view(-1, 8, 16, 16, 16); lg = dec(z)[:, 0].float().flatten(1)
+        if top: o = torch.zeros_like(lg, dtype=torch.bool); o.scatter_(1, lg.topk(NTOP, dim=1).indices, True)
+        else: o = lg > 0
+        out.append(o.view(-1, 64, 64, 64).cpu().numpy())
     return np.concatenate(out)
 def iou(A, B): return np.array([(x & y).sum() / max((x | y).sum(), 1) for x, y in zip(A, B)])
 def iou_rot(O, G): return np.array([max((g & np.rot90(o, k, axes=(0, 1))).sum() / max((g | np.rot90(o, k, axes=(0, 1))).sum(), 1) for k in range(4)) for o, g in zip(O, G)])
@@ -54,24 +58,27 @@ def krr(Xtr, Xte, Y):   # 선형 커널 릿지, λ = 5겹 CV (MSE). Xtr/Xte 표�
 Zall = {os.path.basename(f)[:-4]: f for f in glob.glob(f'{a.zgt}/*.npy')}
 R = {'ks': KS, 'feats': FEATS, 'subs': {}, 'lams': LAMS}
 for sub in a.subs.split(','):
+    global_ntop = None
     F = np.load(f'{a.feat}/{sub}.npz'); ntr = [str(x) for x in F['name_tr']]; nte = [str(x) for x in F['name_te']]
     mtr = np.array([k.split('/')[1] in Zall for k in ntr]); mte = np.array([k.split('/')[1] in Zall for k in nte])
     ntr = [k for k, m in zip(ntr, mtr) if m]; nte = [k for k, m in zip(nte, mte) if m]
     ctr = np.array([k.split('/')[0] for k in ntr]); cte = np.array([k.split('/')[0] for k in nte])
     Ytr = np.stack([np.load(Zall[k.split('/')[1]]).ravel() for k in ntr]).astype(np.float64); Yte = np.stack([np.load(Zall[k.split('/')[1]]).ravel() for k in nte]).astype(np.float64)
     mu = Ytr.mean(0); U, S, Vt = np.linalg.svd(Ytr - mu, full_matrices=False); ev = S ** 2 / (S ** 2).sum()
-    G = np.stack([gt_occ(k.split('/')[1]) for k in nte]); r = {'n_train': len(ntr), 'n_test': len(nte), 'drop_train': int((~mtr).sum()), 'drop_test': int((~mte).sum()),
+    G = np.stack([gt_occ(k.split('/')[1]) for k in nte]); NTOP = int(np.median([gt_occ(k.split('/')[1]).sum() for k in ntr]))
+    r = {'ntop': NTOP, 'n_train': len(ntr), 'n_test': len(nte), 'drop_train': int((~mtr).sum()), 'drop_test': int((~mte).sum()),
         'pca_ev': {k: round(float(ev[:k].sum()), 4) for k in KS}, 'base': {}, 'feat': {}, 'resid': {}}
     i5 = {u: next((i for i, k in enumerate(nte) if k.split('/')[1].startswith(u)), None) for u in FIVE}
     def keep5(what, k, O):
         for u, i in i5.items():
             if i is not None: np.save(f'{a.out}/occ5/{sub}_{what}_k{k}_{u}.npy', np.packbits(O[i]))
     cm = {c: Ytr[ctr == c].mean(0) for c in set(ctr)}
-    Oa = decode(np.stack([cm[c] for c in cte])); Ob = decode(np.repeat(mu[None], len(nte), 0)); Od = decode(Yte)
+    Za = np.stack([cm[c] for c in cte]); Oa = decode(Za); Ob = decode(np.repeat(mu[None], len(nte), 0)); Od = decode(Yte, top=False)
     r['base']['a_cat_mean'] = summ(Oa, G); r['base']['b_global_mean'] = summ(Ob, G); r['base']['d_gt_latent'] = summ(Od, G)
+    r['base']['a_cat_mean_gt0'] = summ(decode(Za, top=False), G); r['base']['d_gt_latent_top'] = summ(decode(Yte), G)
     keep5('gt', 0, G); keep5('a', 0, Oa)
     print(f'{sub}: train {len(ntr)} (빠짐 {int((~mtr).sum())}) · test {len(nte)} | PCA 설명 분산 ' + ' · '.join(f'k{k} {ev[:k].sum():.3f}' for k in KS)
-          + f' | ⓐ {r["base"]["a_cat_mean"]["iou"]} ⓑ {r["base"]["b_global_mean"]["iou"]} ⓓ {r["base"]["d_gt_latent"]["iou"]} | {time.time() - T0:.0f}s', flush=True)
+          + f' | 상위 {NTOP}칸 | ⓐ {r["base"]["a_cat_mean"]["iou"]} ⓑ {r["base"]["b_global_mean"]["iou"]} ⓓ {r["base"]["d_gt_latent"]["iou"]} | {time.time() - T0:.0f}s', flush=True)
     def zs(x, m, s): return (x - m) / s
     X = {}
     for f in ('trunk', 'sem', 'var', 'ctx'):
@@ -80,13 +87,13 @@ for sub in a.subs.split(','):
     X['cat'] = tuple(np.concatenate([X[f][j] / np.sqrt(X[f][j].shape[1]) for f in ('trunk', 'sem', 'var')], 1) * np.sqrt(3 * 1) for j in (0, 1))
     for k in KS:
         V = Vt[:k]; Ctr = (Ytr - mu) @ V.T; Cte = (Yte - mu) @ V.T
-        Oc = decode(mu + Cte @ V); r['base'][f'c_pca_k{k}'] = summ(Oc, G)
+        Oc = decode(mu + Cte @ V); r['base'][f'c_pca_k{k}'] = summ(Oc, G); r['base'][f'c_pca_k{k}_gt0'] = summ(decode(mu + Cte @ V, top=False), G)
         r['feat'][f'k{k}'] = {}; r['resid'][f'k{k}'] = {}
         # 나머지 상관용: test 범주 평균 빼기
         def resid(C): C = C.copy(); [C.__setitem__(cte == c, C[cte == c] - C[cte == c].mean(0)) for c in set(cte)]; return C
         Tr = resid(Cte)[:, :a.top]; grp = [np.where(cte == c)[0] for c in sorted(set(cte))]
         for f in FEATS:
-            P, lam = krr(X[f][0], X[f][1], Ctr); O = decode(mu + P @ V); s = summ(O, G); s['lam'] = lam; r['feat'][f'k{k}'][f] = s
+            P, lam = krr(X[f][0], X[f][1], Ctr); O = decode(mu + P @ V); s = summ(O, G); s['lam'] = lam; s['iou_gt0'] = summ(decode(mu + P @ V, top=False), G)['iou']; r['feat'][f'k{k}'][f] = s
             if f in ('cat', 'ctx'): keep5(f, k, O)
             Pr = resid(P)[:, :a.top]
             def cc(A, B): A = A - A.mean(0); B = B - B.mean(0); return float(np.mean((A * B).sum(0) / (np.sqrt((A ** 2).sum(0) * (B ** 2).sum(0)) + 1e-12)))
