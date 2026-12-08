@@ -104,6 +104,7 @@ p.add_argument('--bank', type=int, default=0, choices=[0, 1]); p.add_argument('-
 p.add_argument('--lam_app', type=float, default=0.0)   # 11-28 F-1: > 0이면 Statistic Regressor(prism.AppHead) + L_app 가중치
 p.add_argument('--app_in', default='all', choices=['all', 'v'])   # 11-29 F-3: Statistic Regressor 입력 (all = Mixed 1024, v = Variational 384)
 p.add_argument('--lam_bri', type=float, default=0.0); p.add_argument('--bri_tgt', default=''); p.add_argument('--a19_init', default='')   # 12-08 A-19: Semantic 밝기 머리 가중치 · 정답 npz(keys · bri(표준화) · ok) · 이 체크포인트 전체에서 시작(밝기 머리만 새로, FiLM 그대로)
+p.add_argument('--lam_3d', type=float, default=0.0); p.add_argument('--t3d', default=''); p.add_argument('--g16_init', default='')   # 12-08 G-16: L_3D 가중치 · Uni3D 교사 npz(name · emb · ok) · 이 체크포인트 전체에서 시작(보조 머리만 새로), 학습 범위 = P-9/P-10 범위 + Temporal Stem · shared(Mixed) · frame_emb · 보조 머리
 p.add_argument('--app_tgt', default='')   # F-1 정답 npz (prep_app_target.py: keys · app [N, 2] · ok)
 p.add_argument('--comp_sel', type=int, default=0, choices=[0, 1])   # 11-28 M-1: 갈래별 채널 gate(Component Selector)로 성분 고르기 (자르기 대신)
 p.add_argument('--lam_sel', type=float, default=1e-3)   # M-1 희소 손실 λ · mean(g)
@@ -128,6 +129,10 @@ APP = {}
 if a.lam_app > 0:                                                                    # 11-28 F-1: uid → (질감 PC1 · PC2, ok)
     _z = np.load(a.app_tgt); APP = {str(k).split('/')[-1]: (_z['app'][i].astype(np.float32), bool(_z['ok'][i])) for i, k in enumerate(_z['keys'])}
     print(f'[app] 질감 PC 정답 {len(APP)}개 (정상 {int(_z["ok"].sum())})', flush=True)
+T3D = {}
+if a.lam_3d > 0:
+    _z = np.load(a.t3d); T3D = {str(k).split('/')[-1]: (_z['emb'][i].astype(np.float32), bool(_z['ok'][i])) for i, k in enumerate(_z['name'])}
+    print(f'[G-16] 교사 임베딩 {len(T3D)}개 (정상 {int(_z["ok"].sum())}) — 학습 물체만 (검증 = test 물체에는 정답 없음)', flush=True)
 BRI = {}
 if a.lam_bri > 0:                                                                    # 12-08 A-19: uid → (표준화한 GT 밝기, ok)
     _z = np.load(a.bri_tgt); BRI = {str(k).split('/')[-1]: (np.float32(_z['bri'][i]), bool(_z['ok'][i])) for i, k in enumerate(_z['keys'])}
@@ -181,6 +186,7 @@ def load_item(si, k):
             **(lambda r: {'ratio': torch.from_numpy(r[0]), 'ratio_ok': r[1]})(ratio_target(uid) if a.var_heads == 'sr' else (np.zeros(3, np.float32), False)),
             **(lambda v: {'vt': torch.from_numpy(v[0]), 'vt_ok': v[1]})(VT.get(uid, (np.zeros((len(FRAMES), max(a.vdim, 1)), np.float32), False))),
             **({'app': torch.from_numpy(APP.get(uid, (np.zeros(2, np.float32), False))[0]), 'app_ok': APP.get(uid, (None, False))[1]} if APP else {}),
+            **({'t3d': torch.from_numpy(T3D.get(uid, (np.zeros(1024, np.float32), False))[0]), 't3d_ok': T3D.get(uid, (None, False))[1]} if T3D else {}),
             **({'bri': torch.tensor(BRI.get(uid, (np.float32(0), False))[0]), 'bri_ok': BRI.get(uid, (None, False))[1]} if BRI else {}),
             **({'img_emb': torch.from_numpy(np.load(f'{IMG_TGT}/{uid}.npy').astype(np.float32))} if IMG else {}),
             **({'osil': torch.from_numpy(OSIL.get((SUBS[si], uid), OSIL.get(('*', uid))))} if OSIL else {})}
@@ -230,7 +236,7 @@ if a.bank:
     BANK_K = len([k for k in (l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt'))) if k and os.path.exists(f'{a.tgt}/dino/{k.split("/")[1]}.npy')])
 else: BANK_K = 0
 model = Prism(enc, n_classes=len(SYN), n_subjects=len(SUBS), var_mode=a.var_mode, arch=a.arch, sem_clip=a.sem_clip, var_heads=a.var_heads,
-              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch), n_views=a.tok_views, match_in=a.match_in, bri_head=a.lam_bri > 0).to(dev)
+              vdim=a.vdim, grl_v=a.lam_vadv > 0, img_head=IMG, film=bool(a.film), remainder=a.lam_rem > 0, dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, v_res=a.v_res, calib=bool(a.calib), shared_sv=bool(a.shared_sv), calib_bound=a.calib_bound, calib_renorm=bool(a.calib_renorm), oracle_sil=bool(a.oracle_sil), sil_tmpl=bool(a.sil_tmpl), lin_norm=bool(a.lin_norm), csr_drop=a.csr_drop, no_frame_emb=bool(a.no_frame_emb), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch), n_views=a.tok_views, match_in=a.match_in, bri_head=a.lam_bri > 0, g16_aux=a.lam_3d > 0).to(dev)
 if a.sil_tmpl:                                                                       # 범주 평균 실루엣 = train(검증 물체 뺌) 물체의 영상 10프레임 평균 지도를 범주마다 평균
     _z = np.load(a.sil_tmpl); _M = {str(u): _z['sil'][i].astype(np.float32).mean(0) / 255.0 for i, u in enumerate(_z['uids'])}
     _ids = [l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt')) if l.strip()]; _by = {}
@@ -257,13 +263,18 @@ if a.calib_init:
     assert torch.equal(_c['lab'].long(), model.calib.lab.cpu()), '보정 파일의 영역 지도가 다름'
     model.calib.g.data.copy_(_c['g']); model.calib.b.data.copy_(_c['b']); model.calib.requires_grad_(False)
     print(f"[calib] 1단계 보정 불러와 고정: {a.calib_init} | bound {a.calib_bound:g} renorm {a.calib_renorm} | |g| {float(_c['g'].abs().mean()):.3f} |b| {float(_c['b'].abs().mean()):.3f} | 1단계 검증 {_c.get('summary', '')}", flush=True)
-P9_TRAIN = (('match_lin.', 'match_bn.') if a.match_in == 'sem' else ('bank_lin.', 'bank_bn.')) + ('bank_t', 'subj_proj.', 'subj_cls.', 'film.', 'dec.', 'tok_out.', 'query', 'type_emb') + (('bri.',) if a.lam_bri > 0 else ())   # P-9 학습 범위 (나머지 고정)
+P9_TRAIN = (('match_lin.', 'match_bn.') if a.match_in == 'sem' else ('bank_lin.', 'bank_bn.')) + ('bank_t', 'subj_proj.', 'subj_cls.', 'film.', 'dec.', 'tok_out.', 'query', 'type_emb') + (('bri.',) if a.lam_bri > 0 else ()) + (('temporal.', 'shared.', 'frame_emb', 'g16') if a.lam_3d > 0 else ())   # P-9 학습 범위 (나머지 고정)
 if a.p9_init:   # P-9: 최종 인코더에서 시작. bank_* · sv_*는 새 입력이라 새로, FiLM은 0에서 다시
     _sd = torch.load(a.p9_init, map_location='cpu', weights_only=False)['model']; _sd = {k: v for k, v in _sd.items() if not k.startswith(('bank_', 'sv_') if a.match_in != 'sem' else ('bank_t', 'match_', 'sm_'))}   # P-10: perceptive Bank(bank_lin · bank_bn · bank_h)는 S-3 그대로
     _r = model.load_state_dict(_sd, strict=False); _miss = [k for k in _r.missing_keys if not k.startswith(('encoders.', 'bank_', 'sv_', 'match_', 'sm_'))]
     assert not _miss and not _r.unexpected_keys, f'P-9 불러오기: 없음 {_miss[:5]} · 남음 {_r.unexpected_keys[:5]}'
     with torch.no_grad(): torch.nn.init.zeros_(model.film.weight); torch.nn.init.zeros_(model.film.bias)
     print(f'[P-9] {a.p9_init}에서 시작 (bank_* 새로, FiLM 0) · Bank 입력 {a.bank_in}', flush=True)
+if a.g16_init:   # 12-08 G-16: P-10 체크포인트 전체에서 시작 (보조 머리만 새로)
+    assert not a.p9_init and a.p9_freeze, '--g16_init은 --p9_freeze 1과, --p9_init 없이'
+    _r = model.load_state_dict(torch.load(a.g16_init, map_location='cpu', weights_only=False)['model'], strict=False); _miss = [k for k in _r.missing_keys if not k.startswith(('encoders.', 'g16'))]
+    assert not _miss and not _r.unexpected_keys, f'G-16 불러오기: 없음 {_miss[:5]} · 남음 {_r.unexpected_keys[:5]}'
+    print(f'[G-16] {a.g16_init}에서 시작 (보조 머리만 새로)', flush=True)
 if a.a19_init:   # 12-08 A-19: P-10 체크포인트 전체에서 시작 (밝기 머리만 새로)
     assert not a.p9_init and a.p9_freeze, '--a19_init은 --p9_freeze 1과, --p9_init 없이'
     _r = model.load_state_dict(torch.load(a.a19_init, map_location='cpu', weights_only=False)['model'], strict=False); _miss = [k for k in _r.missing_keys if not k.startswith(('encoders.', 'bri.'))]
@@ -353,7 +364,7 @@ if a.resume and os.path.exists(latest):
     ck = torch.load(latest, map_location='cpu'); check_load(model, ck['model'])   # 구조 옵션이 다르면 멈춤
     opt.load_state_dict(ck['opt']); sched.load_state_dict(ck['sched']); step = ck['step']; print('resumed', step, flush=True)
     if disc is not None and 'disc' in ck: disc.load_state_dict(ck['disc']); d_opt.load_state_dict(ck['d_opt'])
-if a.feat_norm and step == 0 and not a.p9_init and not a.g12_init and not a.a19_init:                                                        # 학습 물체(검증 물체 뺀 것)로 인코더 출력 평균 · 표준편차 (프레임 2~7 각각을 표본으로)
+if a.feat_norm and step == 0 and not a.p9_init and not a.g12_init and not a.a19_init and not a.g16_init:                                                        # 학습 물체(검증 물체 뺀 것)로 인코더 출력 평균 · 표준편차 (프레임 2~7 각각을 표본으로)
     with torch.no_grad():
         for si in range(len(SUBS)):
             ks = [k for s_, k in train_set.items if s_ == si]; n = 0; s1 = torch.zeros(257, 1024, device=dev, dtype=torch.float64); s2 = torch.zeros_like(s1)
@@ -397,6 +408,7 @@ if PAIRED or a.lam_rem > 0: KEYS += ['share_s', 'share_s_acc', 'share_v', 'share
 if a.comp_sel: KEYS += ['sel']
 if a.lam_app > 0: KEYS += ['app']
 if a.lam_bri > 0: KEYS += ['bri']
+if a.lam_3d > 0: KEYS += ['g16_cos', 'g16_nce', 'g16_acc']
 if a.bank: KEYS += ['w_ent', 'w_max', 'r_mean', 'tau']
 if SEP: KEYS += ['tc', 'd_loss', 'd_acc', 'hsic']                                   # 끈 학습은 csv 열 그대로
 log = open(f'{a.out_dir}/train_log.csv', 'a')
@@ -418,6 +430,7 @@ TERMS = {'tok': lambda L: W['tok'] * (L['tok_mse'] + L['tok_cos']), 'sem': lambd
          'nce': lambda L: a.lam_nce * L.get('tok_nce', 0.0),
          'app': lambda L: a.lam_app * L.get('app', 0.0),   # 11-28 F-1
          'bri': lambda L: a.lam_bri * L.get('bri', 0.0),   # 12-08 A-19
+         'g16': lambda L: a.lam_3d * (L.get('g16_cos', 0.0) + L.get('g16_nce', 0.0)),   # 12-08 G-16
          'sel': lambda L: (a.lam_sel * L.get('sel', 0.0)) if a.comp_sel else 0.0}   # 11-28 M-1
 
 
