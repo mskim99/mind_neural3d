@@ -18,5 +18,5 @@ for n, cp, ap in zip(d['name'], d['cls_pred'], d['app']):
 json.dump(pt, open(f'{O}/prompt_text.json', 'w'), indent=0); json.dump(st, open(f'{O}/steer.json', 'w'), indent=0); print('PREP', len(pt), file=sys.stderr)
 PY
 export GEN_LOCK=$G/gen_gpu$CUDA_VISIBLE_DEVICES.lock
-mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $I/tokens --gen_names $W/prism_g14/q31.txt --slat_text $O/in/prompt_text.json --slat_steer $O/in/steer.json --text_model $TM --seed 42 --save_occ 1 --out $O/gen 2>&1 | grep -aE "\[gen |GEN_DONE|Error|Traceback"
+mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $I/tokens --gen_names ${NAMES:-$W/prism_g14/q31.txt} --slat_text $O/in/prompt_text.json --slat_steer $O/in/steer.json --text_model $TM --seed 42 --save_occ 1 --out $O/gen 2>&1 | grep -aE "\[gen |GEN_DONE|Error|Traceback"
 echo "=== G16_GEN_DONE $(date '+%m-%d %H:%M:%S')"
