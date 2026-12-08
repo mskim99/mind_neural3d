@@ -12,6 +12,7 @@ p.add_argument('--k', type=int, default=16); p.add_argument('--steps', type=int,
 p.add_argument('--wd', type=float, default=0.05); p.add_argument('--drop', type=float, default=0.2); p.add_argument('--val_every', type=int, default=200); p.add_argument('--ntop', type=int, default=6824)
 p.add_argument('--kl', type=float, default=1.0); p.add_argument('--full_frac', type=float, default=0.5); p.add_argument('--seg', type=float, default=1.0)   # seg = Dice + BCE 가중치
 p.add_argument('--diag', type=int, default=0)
+p.add_argument('--tmin', type=float, default=0.5); p.add_argument('--tmax', type=float, default=0.9); p.add_argument('--eval_only', type=int, default=0)   # 16:56 생성용: t0 = tmin + (tmax − tmin) · H(w)/log k, eval_only = 저장된 head.pt로 평가 · 내보내기만
 p.add_argument('--nce', type=float, default=0.0); p.add_argument('--nce_bs', type=int, default=64)   # 16:27 추가(ConnecToMind2식): 머리 임베딩 ↔ GT 3D 임베딩(GT 구조 잠재 PCA 64) 대칭 InfoNCE, 배치 안 다른 물체가 음성, 학습 τ. 디코더 없이 따로 큰 배치
 a = p.parse_args(); os.makedirs(f'{a.out}/test_prior', exist_ok=True)
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers')
@@ -76,15 +77,15 @@ def occ(lg, rule):
 def iou(o, g): return ((o & g).sum((1, 2, 3)).float() / (o | g).sum((1, 2, 3)).clamp_min(1).float())
 @torch.no_grad()
 def evaluate(x, g, self_idx=None):
-    H.eval(); R = {'gt0': [], 'top': [], 'wmax': [], 'top1': [], 'z': []}
+    H.eval(); R = {'gt0': [], 'top': [], 'wmax': [], 'top1': [], 'z': [], 'ent': []}
     for s in range(0, len(x), 16):
         lg, T = H(x[s:s + 16]); w, i, _ = weights(lg, T, False, None if self_idx is None else self_idx[s:s + 16]); z = zprior(w, i); dl = dec_logit(z)
-        R['gt0'].append(iou(occ(dl, 'gt0'), g[s:s + 16])); R['top'].append(iou(occ(dl, 'top'), g[s:s + 16])); R['wmax'].append(w.max(1).values); R['top1'].append(i[:, 0]); R['z'].append(z.cpu())
+        R['gt0'].append(iou(occ(dl, 'gt0'), g[s:s + 16])); R['top'].append(iou(occ(dl, 'top'), g[s:s + 16])); R['wmax'].append(w.max(1).values); R['top1'].append(i[:, 0]); R['z'].append(z.cpu()); R['ent'].append(-(w * w.clamp_min(1e-12).log()).sum(1) / np.log(a.k))
     H.train(); return {k: torch.cat(v) for k, v in R.items()}
 log = open(f'{a.out}/log.csv', 'w'); log.write('step,loss,dice,bce,kl,val_gt0,val_top,val_wmax,T\n'); dg = open(f'{a.out}/diag.csv', 'w') if a.diag else None
 if dg: dg.write('step,grad_last,grad_first,dec_lmin,dec_lmax,dec_lmean,dice,bce,kl,wmax\n')
 best = -1; acc = {'loss': [], 'dice': [], 'bce': [], 'kl': [], 'nce': []}; vidx = torch.from_numpy(VAL).to(dev)
-for step in range(1, a.steps + 1):
+for step in range(1, (0 if a.eval_only else a.steps) + 1):
     b = torch.from_numpy(rng.choice(TRN, a.bs, replace=False)).to(dev); full = step <= a.full_frac * a.steps
     lg, T = H(X[b]); w, i, lgm = weights(lg, T, full, b); dl = dec_logit(zprior(w, i)); dice, bce = seg_loss(dl, G[b])
     kl = (Q[b] * (Q[b].clamp_min(1e-12).log() - F.log_softmax(lgm / T, 1))).sum(1).mean() if a.kl > 0 else torch.zeros((), device=dev)
@@ -110,4 +111,9 @@ t1 = e['top1']; A = {'input': a.input, 'prior_gt0': float(e['gt0'].mean()), 'pri
      'best_val_top': best, 'top1_same_cat': float(np.mean([Bc[int(t)] == c for t, c in zip(t1, cte)])), 'top1_unique': int(len(set(int(t) for t in t1))), 'top1_iou': float(iou(G[t1], Gte).mean()), 'tau_q': TAUQ,
      'per': {u: {'iou_gt0': float(e['gt0'][j]), 'iou_top': float(e['top'][j]), 'wmax': float(e['wmax'][j]), 'top1': BU[int(t1[j])], 'top1_cat': Bc[int(t1[j])]} for j, u in enumerate(nte)}}
 json.dump(A, open(f'{a.out}/test.json', 'w'), indent=0)
+t0s = (a.tmin + (a.tmax - a.tmin) * e['ent'].clamp(0, 1)).cpu().numpy()   # 16:56: 물체별 t0 = f(w)
+json.dump({u: {'z': f'{a.out}/test_prior/{u}.npy', 't0': round(float(t0s[j]), 4)} for j, u in enumerate(nte)}, open(f'{a.out}/ssinit_mix.json', 'w'), indent=0)
+json.dump({u: {'z': f'{a.zgt}/{BU[int(t1[j])]}.npy', 't0': round(float(t0s[j]), 4)} for j, u in enumerate(nte)}, open(f'{a.out}/ssinit_top1.json', 'w'), indent=0)
+json.dump({u: {'train': BU[int(t1[j])], 'category': Bc[int(t1[j])], 'w': round(float(e['wmax'][j]), 4), 't0': round(float(t0s[j]), 4)} for j, u in enumerate(nte)}, open(f'{a.out}/top1.json', 'w'), indent=0)
+print(f'G15B_EXPORT t0 {t0s.mean():.3f} ± {t0s.std():.3f} ({t0s.min():.3f} ~ {t0s.max():.3f}) · 엔트로피 {float(e["ent"].mean()):.3f}', flush=True)
 print(f'G15B_TEST {a.input}: z_prior IoU >0 {A["prior_gt0"]:.4f} · 상위칸 {A["prior_top"]:.4f} | top-1 같은 category {A["top1_same_cat"]:.3f} · 고유 {A["top1_unique"]} · top-1 그대로 {A["top1_iou"]:.4f} | 최대 w {A["wmax"]:.3f} | 최고 step {A["best_step"]}', flush=True)
