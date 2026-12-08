@@ -5,7 +5,7 @@ SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh || exit 1
 A=$W/prism_a20; P=$W/prism_p10; TR=$MG/repo/third_party/TRELLIS; TM=microsoft/TRELLIS-text-base; mkdir -p $A/logs $A/in
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python "$@"); }
 [ -z "$(others_on_gpu)" ] || { echo "GPU $CUDA_VISIBLE_DEVICES에 다른 사람 — 멈춤"; exit 1; }
-J=$A/in/runs_$(echo $TAGS | tr ' =:/.' '___..' | cut -c1-60).json
+J=$A/in/runs_$(basename ${NAMES%.txt})_$(echo $TAGS | tr ' =:/.' '___..' | cut -c1-60).json
 $W/venv/bin/python $PR/a20_prep.py $P/in $NAMES $J $TAGS
 echo "=== A-20 생성 시작 $(date '+%m-%d %H:%M:%S') | GPU $CUDA_VISIBLE_DEVICES | $TAGS | 코드 $(cd $PR && git log -1 --format=%h)"
 export GEN_LOCK=$A/gen_gpu$CUDA_VISIBLE_DEVICES.lock STEER_NORM_LOG=$A/logs/steer_gpu$CUDA_VISIBLE_DEVICES.jsonl
