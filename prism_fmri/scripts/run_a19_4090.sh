@@ -14,5 +14,5 @@ print(' '.join(f'--{k} {shlex.quote(str(v))}' for k, v in a.items() if v != ''))
 PY
 )
 echo "=== A-19 학습 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h) | GPU $CUDA_VISIBLE_DEVICES | step $STEPS → $O"
-cd $W/MinD-3D && eval $W/venv/bin/python $PR/train_prism.py $ARGS
+cd $W/MinD-3D && eval $W/venv/bin/python $PR/train_prism.py $ARGS ${RESUME:+--resume}   # RESUME=1이면 model_latest.pt에서 이어감
 echo "=== A19_END $(date '+%m-%d %H:%M:%S')"
