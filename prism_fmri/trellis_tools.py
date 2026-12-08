@@ -61,6 +61,7 @@ p.add_argument('--thr', type=int, default=235)   # dino: 물체 알파 문턱값
 p.add_argument('--alpha_frames', default='')   # 12-07 A-14: dino에서 물체 알파(min RGB < thr)를 이 폴더의 같은 그림(예: 원본 컬러 프레임)으로 잼 — 흑백으로 바꾼 그림도 원본과 같은 물체 영역. 비우면 지금 동작
 p.add_argument('--rembg', type=int, default=0)   # dino: 1이면 흰 배경 문턱값 대신 TRELLIS preprocess_image의 rembg로 배경 제거 (unCLIP 생성 이미지용, 11-09)
 p.add_argument('--ss_init', default='')   # 12-08 G-14 · N-1 (5090: 같은 출발점 위 seed 여러 개): {이름: {"z": 형상 잠재 [8,16³] npy, "t0": t0}} — 그 물체는 형상 flow를 z_t0 = (1 − t0) z + (σ_min + (1 − σ_min) t0) ε에서 시작해 t0 → 0만 원래 조건 · CFG · step 비율로 적분 (sdedit와 같은 시간 정의). 없는 이름은 종전 그대로
+p.add_argument('--ss_only', type=int, default=0)   # 12-08 G-14 t0 고르기: 1이면 gen에서 1단계만 → <out>/<이름>/occ.npy (외형 · GLB 없음)
 p.add_argument('--ss_z', default='')   # gen (11-10, B 3단계): 1단계(형상)를 건너뛰고 이 폴더의 형상 잠재 z [8,16³] → 디코더 > 0 → coords. 외형은 --slat_text 필수, 각 z 옆 흰 배경 스냅샷 png도 저장
 p.add_argument('--ss_noise', default='cuda', choices=['cuda', 'cpu'])   # ss (11-12, 판정 1c): cpu면 TRELLIS sample_sparse_structure처럼 CPU에서 noise를 뽑아 옮김 → bs 1 · 같은 seed면 gen의 1단계 z와 같음
 p.add_argument('--z32', type=int, default=0)   # ss: 1이면 z를 fp16으로 줄이지 않고 그대로 저장 (V-4c, --pred 경로와 같은 점유를 얻으려고)
@@ -274,6 +275,7 @@ def generate(cond, cond2, z=None):
         z_ = pipe.sparse_structure_sampler.sample(fm_, noise_, **cond, **pipe.sparse_structure_sampler_params, verbose=False).samples
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z_) > a.ss_thr)[:, [0, 2, 3, 4]].int()
     CUR['coords'] = coords
+    if a.ss_only: return {'ss_only': True}
     if TP is not None:
         slat = TP.sample_slat(mix_cond(CUR['name']) or TP.get_cond([cond2]), coords)   # cond2 = 문장 (A-7 --slat_mix면 두 문장 임베딩 보간)
     elif a.slat_pred and a.slat_t0 < 1:
@@ -397,7 +399,7 @@ else:
       else: files = files0
       for i, f in enumerate(files):
         name = os.path.basename(f)[:-4]; od = f'{a.out}/{name}'
-        if os.path.exists(f'{od}/{name}.glb'): continue
+        if os.path.exists(f'{od}/{name}.glb') or (a.ss_only and os.path.exists(f'{od}/occ.npy')): continue
         t1 = time.time()
         if a.ss_z:
             cond, cond2, z = None, PROMPT.get(name), torch.from_numpy(np.load(f)).float().cuda()[None]
@@ -411,6 +413,9 @@ else:
         with torch.no_grad():
             outs = generate(cond, cond2, z)
         if outs is None: print('빈 형상', name, flush=True); continue
+        if outs.get('ss_only'):   # 12-08: 1단계 점유만
+            os.makedirs(od, exist_ok=True); _o = np.zeros((64, 64, 64), bool); _c = CUR['coords'][:, 1:].cpu().numpy(); _o[_c[:, 0], _c[:, 1], _c[:, 2]] = True
+            np.save(f'{od}/occ.npy', np.packbits(_o.reshape(-1))); print(f'[gen {i + 1}/{len(files)}] {name} {time.time() - t1:.1f}s (1단계만)', flush=True); continue
         os.makedirs(od, exist_ok=True)
         glb = postprocessing_utils.to_glb(outs['gaussian'][0], outs['mesh'][0], simplify=0.95, texture_size=1024, verbose=False)
         glb.export(f'{od}/{name}.glb')
