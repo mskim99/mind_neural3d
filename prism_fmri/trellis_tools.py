@@ -60,6 +60,7 @@ p.add_argument('--pool', type=int, default=0)   # dino: 1이면 토큰 [1374, 10
 p.add_argument('--thr', type=int, default=235)   # dino: 물체 알파 문턱값 min(RGB) < thr (11-28 V-8 ㉣: 16×16 흐릿한 그림은 물체가 옅어 245)
 p.add_argument('--alpha_frames', default='')   # 12-07 A-14: dino에서 물체 알파(min RGB < thr)를 이 폴더의 같은 그림(예: 원본 컬러 프레임)으로 잼 — 흑백으로 바꾼 그림도 원본과 같은 물체 영역. 비우면 지금 동작
 p.add_argument('--rembg', type=int, default=0)   # dino: 1이면 흰 배경 문턱값 대신 TRELLIS preprocess_image의 rembg로 배경 제거 (unCLIP 생성 이미지용, 11-09)
+p.add_argument('--ss_init', default='')   # 12-08 G-14: {이름: {"z": 형상 잠재 [8,16³] npy, "t0": t0}} — 그 물체는 형상 flow를 z_t0 = (1 − t0) z + (σ_min + (1 − σ_min) t0) ε에서 시작해 t0 → 0만 원래 조건 · CFG · step 비율로 적분 (sdedit와 같은 시간 정의). 없는 이름은 종전 그대로
 p.add_argument('--ss_z', default='')   # gen (11-10, B 3단계): 1단계(형상)를 건너뛰고 이 폴더의 형상 잠재 z [8,16³] → 디코더 > 0 → coords. 외형은 --slat_text 필수, 각 z 옆 흰 배경 스냅샷 png도 저장
 p.add_argument('--ss_noise', default='cuda', choices=['cuda', 'cpu'])   # ss (11-12, 판정 1c): cpu면 TRELLIS sample_sparse_structure처럼 CPU에서 noise를 뽑아 옮김 → bs 1 · 같은 seed면 gen의 1단계 z와 같음
 p.add_argument('--z32', type=int, default=0)   # ss: 1이면 z를 fp16으로 줄이지 않고 그대로 저장 (V-4c, --pred 경로와 같은 점유를 얻으려고)
@@ -151,6 +152,7 @@ if a.film:
 def set_film(name):
     if FILM is not None: FILM.z = torch.tensor([FZ[name]], dtype=torch.float32, device='cuda') if name in FZ else None
 STEER = {}; CUR = {'name': None}
+import json; SSI = json.load(open(a.ss_init, encoding='utf-8')) if a.ss_init else {}   # 12-08 G-14
 import json
 MIX = json.load(open(a.slat_mix, encoding='utf-8')) if a.slat_mix else {}
 if MIX: assert a.slat_text and not (a.slat_steer or a.steer_runs), '--slat_mix는 --slat_text와 같이, 조향과는 따로'; print('A-7 임베딩 보간', len(MIX), flush=True)
@@ -253,6 +255,14 @@ def generate(cond, cond2, z=None):
     if z is not None:   # TRELLIS sample_sparse_structure의 마지막 줄과 같은 식
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z) > a.ss_thr)[:, [0, 2, 3, 4]].int()
         if len(coords) == 0: return None   # 빈 형상 (prior 생성 z) → 호출한 쪽에서 건너뜀
+    elif SSI.get(CUR.get('name')):   # 12-08 G-14: 검색한 train 물체 GT 구조 잠재를 출발점으로 (ε는 TRELLIS sample_sparse_structure와 같이 CPU에서 뽑아 옮김)
+        e_ = SSI[CUR['name']]; fm_ = pipe.models['sparse_structure_flow_model']; r_ = fm_.resolution; smp_ = pipe.sparse_structure_sampler; t0 = float(e_['t0'])
+        z0 = torch.from_numpy(np.load(e_['z'])).float().to(pipe.device)[None]; eps = torch.randn(1, fm_.in_channels, r_, r_, r_).to(pipe.device); s_ = smp_.sigma_min
+        x = (1 - t0) * z0 + (s_ + (1 - s_) * t0) * eps; prm = dict(pipe.sparse_structure_sampler_params); steps, rt = prm.pop('steps', 50), prm.pop('rescale_t', 1.0)
+        ts = np.linspace(1, 0, steps + 1); ts = rt * ts / (1 + (rt - 1) * ts); ts = [t0] + [float(t) for t in ts if t < t0]
+        for t, tp in zip(ts[:-1], ts[1:]): x = smp_.sample_once(fm_, x, t, tp, **cond, **prm).pred_x_prev
+        coords = torch.argwhere(pipe.models['sparse_structure_decoder'](x) > a.ss_thr)[:, [0, 2, 3, 4]].int()
+        if len(coords) == 0: return None
     elif a.ss_thr == 0 and cond['cond'].shape[0] > 1:   # 12-07 G-11: 토큰 [N, 1374, 1024] → 형상 단계만 TRELLIS run_multi_image 기본(stochastic: step k에 그림 k mod N)
         with pipe.inject_sampler_multi_image('sparse_structure_sampler', cond['cond'].shape[0], pipe.sparse_structure_sampler_params['steps'], mode='stochastic'):
             coords = pipe.sample_sparse_structure(cond, 1)
