@@ -76,6 +76,8 @@ for sub in a.subs.split(','):
     Za = np.stack([cm[c] for c in cte]); Oa = decode(Za); Ob = decode(np.repeat(mu[None], len(nte), 0)); Od = decode(Yte, top=False)
     r['base']['a_cat_mean'] = summ(Oa, G); r['base']['b_global_mean'] = summ(Ob, G); r['base']['d_gt_latent'] = summ(Od, G)
     r['base']['a_cat_mean_gt0'] = summ(decode(Za, top=False), G); r['base']['d_gt_latent_top'] = summ(decode(Yte), G)
+    # 12-08 추가: 잠재 공간 자체에서 (디코더 거치지 않음) — 전체 평균(ⓑ) 대비 오차 감소 비율 1 − MSE / MSE_ⓑ
+    mse_b = float(((Yte - mu) ** 2).mean()); r['latent_skill'] = {'a_cat_mean': round(1 - float(((Yte - Za) ** 2).mean()) / mse_b, 4)}
     keep5('gt', 0, G); keep5('a', 0, Oa)
     print(f'{sub}: train {len(ntr)} (빠짐 {int((~mtr).sum())}) · test {len(nte)} | PCA 설명 분산 ' + ' · '.join(f'k{k} {ev[:k].sum():.3f}' for k in KS)
           + f' | 상위 {NTOP}칸 | ⓐ {r["base"]["a_cat_mean"]["iou"]} ⓑ {r["base"]["b_global_mean"]["iou"]} ⓓ {r["base"]["d_gt_latent"]["iou"]} | {time.time() - T0:.0f}s', flush=True)
@@ -94,6 +96,9 @@ for sub in a.subs.split(','):
         Tr = resid(Cte)[:, :a.top]; grp = [np.where(cte == c)[0] for c in sorted(set(cte))]
         for f in FEATS:
             P, lam = krr(X[f][0], X[f][1], Ctr); O = decode(mu + P @ V); s = summ(O, G); s['lam'] = lam; s['iou_gt0'] = summ(decode(mu + P @ V, top=False), G)['iou']; r['feat'][f'k{k}'][f] = s
+            r['latent_skill'][f'k{k}_{f}'] = round(1 - float(((Yte - mu - P @ V) ** 2).mean()) / mse_b, 4)
+            Zap = Za + (P @ V - np.stack([(P @ V)[cte == c].mean(0) for c in cte]))   # ⓐ + 예측의 범주 안 나머지 (범주 안 정보가 ⓐ를 낫게 하나)
+            r['latent_skill'][f'k{k}_{f}_a_plus_resid'] = round(1 - float(((Yte - Zap) ** 2).mean()) / mse_b, 4)
             if f in ('cat', 'ctx'): keep5(f, k, O)
             Pr = resid(P)[:, :a.top]
             def cc(A, B): A = A - A.mean(0); B = B - B.mean(0); return float(np.mean((A * B).sum(0) / (np.sqrt((A ** 2).sum(0) * (B ** 2).sum(0)) + 1e-12)))
@@ -104,7 +109,8 @@ for sub in a.subs.split(','):
                 null[t] = cc(Pr[idx], Tr)
             r['resid'][f'k{k}'][f] = {'r': round(obs, 4), 'p': round(float((1 + (null >= obs - 1e-12).sum()) / (1 + a.nperm)), 4)}
             print(f'  k{k} {f}: IoU {s["iou"]} (회전 {s["iou_rot"]}) λ {lam} | 나머지 상관 {obs:.3f} p {r["resid"][f"k{k}"][f]["p"]} | {time.time() - T0:.0f}s', flush=True)
-        print(f'  k{k} ⓒ PCA 상한 IoU {r["base"][f"c_pca_k{k}"]["iou"]}', flush=True)
+        r['latent_skill'][f'k{k}_c_pca'] = round(1 - float(((Yte - mu - Cte @ V) ** 2).mean()) / mse_b, 4)
+        print(f'  k{k} ⓒ PCA 상한 IoU {r["base"][f"c_pca_k{k}"]["iou"]} | 잠재 오차 감소 ' + json.dumps({kk: v for kk, v in r['latent_skill'].items() if kk.startswith(f'k{k}') or kk.startswith('a_')}, ensure_ascii=False), flush=True)
     r['names'] = nte; R['subs'][sub] = r
 json.dump(R, open(f'{a.out}/g13.json', 'w'), ensure_ascii=False)
 print('G13_DONE', round(time.time() - T0), 's', flush=True)
