@@ -9,7 +9,7 @@
 # 사용: python g16_readout.py --dir /home/oem/jhj/MinD-3D++/prism_g16 --subs 1 6 --out g16_readout.json
 import json, argparse, time, numpy as np
 p = argparse.ArgumentParser(); p.add_argument('--dir', required=True); p.add_argument('--subs', nargs='+', default=['1']); p.add_argument('--out', required=True)
-p.add_argument('--perm', type=int, default=1000); a = p.parse_args(); D = a.dir; rng = np.random.default_rng(0)
+p.add_argument('--perm', type=int, default=1000); p.add_argument('--ann', default='/home/oem/jhj/MinD-3D++/data/fMRI-Shape/annotations'); a = p.parse_args(); D = a.dir; rng = np.random.default_rng(0)
 CAT_te = None
 def z(tr, te):
     m, s = tr.mean(0), tr.std(0) + 1e-6; return (tr - m) / s, (te - m) / s
@@ -43,7 +43,7 @@ def score(P, Gte, cat):
     rank = np.array([(C[i] > C[i, i]).sum() for i in range(n)]); ident = float(1 - rank.mean() / (n - 1))
     catacc = float(np.mean([cat[int(np.argmax(C[i]))] == cat[i] for i in range(n)]))
     return {'tafc_same_cat': round(float(obs), 4), 'p': round(float(pv), 4), 'null_mean': round(float(np.mean(null)), 4), 'ident_pct': round(ident, 4), 'top1': int((rank == 0).sum()), 'cat_acc': round(catacc, 4)}
-TE = [l.strip() for l in open('/home/oem/jhj/MinD-3D++/data/fMRI-Shape/annotations/core_test_list.txt') if l.strip()]
+TE = [l.strip() for l in open(f'{a.ann}/core_test_list.txt') if l.strip()]
 CAT_te = np.array([k.split('/')[0] for k in TE])
 U0tr, U0te = [np.load(f'{D}/teacher/uni3d_{s}_s0.npz') for s in ('train', 'test')]; U1te = np.load(f'{D}/teacher/uni3d_test_s1.npz')
 nrm = lambda E: E / (np.linalg.norm(E, axis=1, keepdims=True) + 1e-9)
