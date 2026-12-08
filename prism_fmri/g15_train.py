@@ -37,7 +37,7 @@ sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=a.step
 def prior(x, self_idx=None):
     lg, T = H(x)
     if self_idx is not None: lg = lg.clone(); lg[torch.arange(len(lg), device=dev), self_idx] = -1e9   # 자기 고르기 방지
-    v, i = lg.topk(a.k, dim=1); w = torch.softmax(v / T, dim=1); z = (w[:, :, None] * Z[i].flatten(1)).sum(1).view(-1, 8, 16, 16, 16); return z, w, i
+    v, i = lg.topk(a.k, dim=1); w = torch.softmax(v / T, dim=1); z = (w[:, :, None] * Z[i].flatten(2)).sum(1).view(-1, 8, 16, 16, 16); return z, w, i
 def dec_logit(z):
     with torch.autocast('cuda', dtype=torch.float16): return dec(z)[:, 0].float()
 def loss_fn(lg, g):
