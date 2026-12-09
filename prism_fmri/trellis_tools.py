@@ -68,6 +68,7 @@ p.add_argument('--ss_z', default='')   # gen (11-10, B 3단계): 1단계(형상)
 p.add_argument('--ss_noise', default='cuda', choices=['cuda', 'cpu'])   # ss (11-12, 판정 1c): cpu면 TRELLIS sample_sparse_structure처럼 CPU에서 noise를 뽑아 옮김 → bs 1 · 같은 seed면 gen의 1단계 z와 같음
 p.add_argument('--z32', type=int, default=0)   # ss: 1이면 z를 fp16으로 줄이지 않고 그대로 저장 (V-4c, --pred 경로와 같은 점유를 얻으려고)
 p.add_argument('--seed_map', default='')   # 12-09 G-20s: {이름: seed} json — 그 물체는 이 seed로 시작(없는 이름은 --seed)
+p.add_argument('--occ_in', default='')   # 12-09 G-20s: <폴더>/<이름>.npy(packbits 64³ 점유, --save_occ 형식)가 있으면 1단계를 돌리지 않고 그 점유를 좌표로 써서 외형 단계만
 p.add_argument('--app_seed', type=int, default=-1)   # 12-09 G-20s: ≥ 0이면 1단계가 끝난 뒤 외형 단계 직전에 torch.manual_seed(app_seed) 후 1단계 크기 CPU noise [1, C, R³]를 한 번 뽑아 버림 → 외형 noise가 'seed = app_seed로 처음부터 돌린 생성'과 같은 무작위 수에서 시작
 p.add_argument('--ss_rng', type=int, default=0)   # gen --ss_z (11-25, V-4c): 1이면 seed 뒤에 형상 단계가 쓰는 CPU noise [1, 8, 16³]를 한 번 뽑아 버림 → 외형 단계 noise가 --pred 경로와 같은 무작위 수에서 시작
 p.add_argument('--img_sigma', type=float, default=3.0)   # V-18b op: blur = 가우시안 σ px, sharp = unsharp mask (같은 σ, 150 %) — 원본 1024² 프레임에서 (추정 기본값)
@@ -261,7 +262,11 @@ def sdedit(slat0, cond2, t0):   # 정규화 공간에서 t0까지 노이즈 → 
 
 
 def generate(cond, cond2, z=None):
-    if z is not None:   # TRELLIS sample_sparse_structure의 마지막 줄과 같은 식
+    _occf = f'{a.occ_in}/{CUR.get("name")}.npy' if a.occ_in else ''
+    if _occf and os.path.exists(_occf):   # G-20s: 주어진 1단계 점유 그대로
+        _o = np.unpackbits(np.load(_occf))[: 64 ** 3].reshape(64, 64, 64).astype(bool); _c = torch.from_numpy(np.argwhere(_o)).int()
+        coords = torch.cat([torch.zeros(len(_c), 1, dtype=torch.int32), _c], 1).cuda()
+    elif z is not None:   # TRELLIS sample_sparse_structure의 마지막 줄과 같은 식
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z) > a.ss_thr)[:, [0, 2, 3, 4]].int()
         if len(coords) == 0: return None   # 빈 형상 (prior 생성 z) → 호출한 쪽에서 건너뜀
     elif SSG.get(CUR.get('name')):   # 12-09 G-19: 1단계를 TRELLIS sample과 같은 시간표로 직접 돌리며 가이던스 (s = 0이면 기준과 같음)
