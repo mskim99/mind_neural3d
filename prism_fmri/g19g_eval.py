@@ -7,7 +7,7 @@
 #  지표: Δ = cos(ê, y) − cos(b, y) 승률 · 평균 / 중앙 · 범주 층화 bootstrap 95 %, 같은 범주 양자택일(같은 fold · 같은 실제 범주), 범주 맞음 / 틀림, 음성 대조(같은 예측 범주 안에서 r 섞기)
 # 사용: python g19g_eval.py --out /home/oem/jhj/MinD-3D++/prism_g19g [--subs 1 | 1,6]
 import os, json, argparse, numpy as np
-p = argparse.ArgumentParser(); p.add_argument('--out', required=True); p.add_argument('--subs', default='1'); p.add_argument('--srcs', default='ga,na,da'); a = p.parse_args()
+p = argparse.ArgumentParser(); p.add_argument('--out', required=True); p.add_argument('--subs', default='1'); p.add_argument('--srcs', default='ga,na,da'); p.add_argument('--lam3', default='0,0.25,0.5,0.75,1,1.5'); p.add_argument('--tag', default=''); a = p.parse_args()
 W = '/home/oem/jhj/MinD-3D++'; O = a.out; os.makedirs(O, exist_ok=True)
 Z = np.load(f'{W}/prism_g19/in/gt_emb_train.npz'); zn = [str(x).split('/')[-1] for x in Z['name']]; zc = {u: str(x).split('/')[0] for u, x in zip(zn, Z['name'])}
 zok = Z['ok'].astype(bool) if 'ok' in Z else np.ones(len(zn), bool); E = Z['emb'].astype(np.float64); E /= np.linalg.norm(E, axis=1, keepdims=True) + 1e-8; zi = {u: i for i, u in enumerate(zn)}
@@ -27,7 +27,7 @@ def strat_folds(cats, k=5, seed=0):
     return f
 FOLD = strat_folds(CT)
 N_ = lambda V: V / (np.linalg.norm(V, axis=-1, keepdims=True) + 1e-8)
-ALPH = np.logspace(-2, 5, 15); LAM2 = np.round(np.arange(0, 1.01, 0.1), 2); LAM3 = [0, 0.25, 0.5, 0.75, 1.0, 1.5]; KS = [8, 16, 32, 64, 128, 1024]
+ALPH = np.logspace(-2, 5, 15); LAM2 = np.round(np.arange(0, 1.01, 0.1), 2); LAM3 = [float(x) for x in a.lam3.split(',')]; KS = [8, 16, 32, 64, 128, 1024]
 def xrows(idx):  # 학습 행: 피험자들 쌓기(같은 UID는 같은 fold) → (X, 원래 물체 인덱스)
     X = np.concatenate([np.stack([FX[s][U[i]] for i in idx]) for s in SUBS]); return X, np.concatenate([idx] * len(SUBS))
 def x1(idx): return np.stack([FX[1][U[i]] for i in idx])
@@ -98,17 +98,17 @@ def summ(PRED, PC, mask, key):
     for _ in range(2000):
         idx = np.concatenate([rng.choice(np.where(cats == c)[0], (cats == c).sum()) for c in np.unique(cats)]); bs.append(d[idx].mean())
     pcok = (PC == CT)
-    return {'n': int(mask.sum()), 'cos': float(ce[mask].mean()), 'cos_b': float(cb[mask].mean()), 'win': float(np.mean(d > 1e-9)), 'tie': float(np.mean(np.abs(d) <= 1e-9)), 'lose': float(np.mean(d < -1e-9)),
+    return {'n': int(mask.sum()), 'cos': float(ce[mask].mean()), 'cos_b': float(cb[mask].mean()), 'win': float(np.mean(d > 1e-6)), 'tie': float(np.mean(np.abs(d) <= 1e-6)), 'lose': float(np.mean(d < -1e-6)),
             'd_mean': float(d.mean()), 'd_median': float(np.median(d)), 'd_ci95': [float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))], 'afc': afc(PRED[key], mask),
-            'win_catok': float(np.mean((ce - cb)[mask & pcok] > 1e-9)) if (mask & pcok).any() else None, 'd_catok': float((ce - cb)[mask & pcok].mean()) if (mask & pcok).any() else None,
-            'win_catx': float(np.mean((ce - cb)[mask & ~pcok] > 1e-9)) if (mask & ~pcok).any() else None, 'd_catx': float((ce - cb)[mask & ~pcok].mean()) if (mask & ~pcok).any() else None,
-            'n_catok': int((mask & pcok).sum()), 'macro_win': float(np.mean([np.mean((ce - cb)[mask & (CT == c)] > 1e-9) for c in CATS if (mask & (CT == c)).any()]))}
-RES = {'subs': SUBS, 'n': n, 'by_src': {}}
+            'win_catok': float(np.mean((ce - cb)[mask & pcok] > 1e-6)) if (mask & pcok).any() else None, 'd_catok': float((ce - cb)[mask & pcok].mean()) if (mask & pcok).any() else None,
+            'win_catx': float(np.mean((ce - cb)[mask & ~pcok] > 1e-6)) if (mask & ~pcok).any() else None, 'd_catx': float((ce - cb)[mask & ~pcok].mean()) if (mask & ~pcok).any() else None,
+            'n_catok': int((mask & pcok).sum()), 'macro_win': float(np.mean([np.mean((ce - cb)[mask & (CT == c)] > 1e-6) for c in CATS if (mask & (CT == c)).any()]))}
+RES = {'subs': SUBS, 'n': n, 'lam3': LAM3, 'by_src': {}}
 for src in a.srcs.split(','):
     PRED, PC, SEL = run(src); R = {'sel': SEL, 'predcat_acc': float(np.mean(PC == CT)), 'predcat_acc_104': float(np.mean((PC == CT)[M104]))}
     for key in ('b', 'ridge', 'c2', 'c3', 'c3p', 'c3_shuf', 'c3p_shuf'):
         R[key] = {'all': summ(PRED, PC, np.ones(n, bool), key), 't104': summ(PRED, PC, M104, key)}
         print(src, key, 'all', json.dumps({k: R[key]['all'][k] for k in ('cos', 'win', 'd_mean', 'd_ci95', 'afc')}), flush=True)
     RES['by_src'][src] = R
-    np.savez(f'{O}/pred_s{"".join(map(str, SUBS))}_{src}.npz', U=np.array(U), Y=Y, CT=CT, PC=PC.astype(str), FOLD=FOLD, **{k: v.astype(np.float32) for k, v in PRED.items()})
-json.dump(RES, open(f'{O}/result_s{"".join(map(str, SUBS))}.json', 'w'), indent=1); print('G19G_DONE')
+    np.savez(f'{O}/pred_s{"".join(map(str, SUBS))}{a.tag}_{src}.npz', U=np.array(U), Y=Y, CT=CT, PC=PC.astype(str), FOLD=FOLD, **{k: v.astype(np.float32) for k, v in PRED.items()})
+json.dump(RES, open(f'{O}/result_s{"".join(map(str, SUBS))}{a.tag}.json', 'w'), indent=1); print('G19G_DONE')
