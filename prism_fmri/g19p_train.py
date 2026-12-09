@@ -6,7 +6,7 @@
 #  조건: ① 공유(FiLM 없이 따로 학습) ② 자기 코드 ③ 타인(순환 donor + 6명 교환 평균) ④ 다른 6명 평균 코드 ⑤ 변조 끔 / 대조: η = 0 · r 섞기(같은 예측 범주 안) · 물체 무관 자기 평균 코드
 # 사용: python g19p_train.py --feat <prism_g19p/feat> --out <prism_g19p>
 import os, json, argparse, numpy as np, torch, torch.nn as nn, torch.nn.functional as F
-p = argparse.ArgumentParser(); p.add_argument('--feat', required=True); p.add_argument('--out', required=True); p.add_argument('--steps', type=int, default=800); p.add_argument('--dev', default='cuda'); a = p.parse_args()
+p = argparse.ArgumentParser(); p.add_argument('--feat', required=True); p.add_argument('--out', required=True); p.add_argument('--steps', type=int, default=800); p.add_argument('--dev', default='cuda'); p.add_argument('--zero_out', type=int, default=0); a = p.parse_args()   # zero_out 1: 마지막 층 0 초기화 → 시작 ê = b (판 2)
 W = '/home/oem/jhj/MinD-3D++'; DEV = a.dev; torch.manual_seed(0)
 SUBS = ['sub-0001', 'sub-0002', 'sub-0003', 'sub-0005', 'sub-0006', 'sub-0007', 'sub-0008']; NS = len(SUBS)
 Z = np.load(f'{W}/prism_g19/in/gt_emb_train.npz'); zn = [str(x).split('/')[-1] for x in Z['name']]; zi = {u: i for i, u in enumerate(zn)}
@@ -27,6 +27,7 @@ class Head(nn.Module):
     def __init__(s, film=True):
         super().__init__(); s.l1 = nn.Linear(1024, 128); s.l2 = nn.Linear(128, 1024); s.film = film
         s.fm = nn.Linear(256, 256); nn.init.zeros_(s.fm.weight); nn.init.zeros_(s.fm.bias)
+        if a.zero_out: nn.init.zeros_(s.l2.weight); nn.init.zeros_(s.l2.bias)
     def forward(s, x, z, film_on=True):
         u = s.l1(x)
         if s.film and film_on: ad = s.fm(z); u = (1 + ad[:, :128]) * u + ad[:, 128:]
