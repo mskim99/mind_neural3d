@@ -9,6 +9,7 @@ cut -d/ -f2 $F/train104.txt > $G/train104_uid.txt
 I=$G/infer_train/sub-0001_keep
 [ $(ls $I/tokens 2>/dev/null | wc -l) -ge 104 ] || (cd $W/MinD-3D && $W/venv/bin/python $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $W/prism_p10/run/model_final.pt --subs sub-0001 --split train --names $G/train104_uid.txt --perceptive keep --out $G/infer_train) 2>&1 | grep -aE "범주 정확도|Error"
 until [ -f $W/prism_g19/gt_emb_train.npz ]; do sleep 20; done   # GPU 3이 만드는 GT 점유 임베딩
+export GEN_LOCK=$G/gen_gpu$CUDA_VISIBLE_DEVICES.lock   # GPU마다 다른 잠금
 for s in 42 0 1 2 3 4 5 6; do
   mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $I/tokens --gen_names $G/train104_uid.txt --ss_only 1 --seed $s --out $G/seed$s 2>&1 | grep -aE "GEN_DONE|Error|Traceback" | sed "s/^/[seed $s] /"
 done
