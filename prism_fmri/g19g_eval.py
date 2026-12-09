@@ -1,13 +1,12 @@
 # G-19g (CPU): 3D 형상 임베딩 예측기가 "예측 범주의 평균 b"보다 정답에 가까운가 — 세 방법 + 참고 릿지, 같은 fold 공정 비교
 #  분할: train UID 범주 층화 5겹(seed 0), 같은 UID는 피험자가 달라도 같은 fold. 표준화 · 범주 평균 · 하이퍼파라미터는 바깥 fold 학습 UID만(안쪽 5겹)
-#  b = N(예측 범주의 학습 UID y 평균). 출처 ㉮ P-10 Semantic 예측(train) · ㉯ 몸통 → 범주 로지스틱 OOF · ㉰ 정답 범주
+#  b = N(예측 범주의 학습 UID y 평균). 출처 ㉮ P-10 Semantic 예측(train) · ㉯ 몸통 → 범주 선형 분류(one-hot 릿지) OOF · ㉰ 정답 범주
 #  ① b  ② N((1 − λ) b + λ N(릿지(x)))  ③ N(b + λ r_k), r_k = 잔차(y − b_GT범주) 릿지 예측을 학습 잔차 PCA k차원에 사영  ③′ k = 전 차원  (참고) N(릿지(x))
 #   잔차 정답은 학습 물체의 GT 범주 평균 기준(물체별 편차만 배우게), 적용은 예측 범주 b에 더함
 #   릿지는 출력에 선형이라 PCA 계수 릿지 = 전 차원 잔차 릿지 예측을 같은 PCA 공간에 사영한 것과 같음(같은 α) — 그래서 한 번 풀고 k마다 사영
 #  지표: Δ = cos(ê, y) − cos(b, y) 승률 · 평균 / 중앙 · 범주 층화 bootstrap 95 %, 같은 범주 양자택일(같은 fold · 같은 실제 범주), 범주 맞음 / 틀림, 음성 대조(같은 예측 범주 안에서 r 섞기)
 # 사용: python g19g_eval.py --out /home/oem/jhj/MinD-3D++/prism_g19g [--subs 1 | 1,6]
 import os, json, argparse, numpy as np
-from sklearn.linear_model import LogisticRegression
 p = argparse.ArgumentParser(); p.add_argument('--out', required=True); p.add_argument('--subs', default='1'); p.add_argument('--srcs', default='ga,na,da'); a = p.parse_args()
 W = '/home/oem/jhj/MinD-3D++'; O = a.out; os.makedirs(O, exist_ok=True)
 Z = np.load(f'{W}/prism_g19/in/gt_emb_train.npz'); zn = [str(x).split('/')[-1] for x in Z['name']]; zc = {u: str(x).split('/')[0] for u, x in zip(zn, Z['name'])}
@@ -40,9 +39,9 @@ class Ridge:
         Kn = ((Xn - s.m) / s.sd) @ s.Z.T / s.Z.shape[1]; return Kn @ (s.V @ (s.VT / (s.w + al)[:, None])) + s.tm
 def cmeans(idx): return {c: N_(Y[idx][CT[idx] == c].mean(0)) for c in CATS if (CT[idx] == c).any()}
 def bvec(cm, cats, fallback): return np.stack([cm.get(c, fallback) for c in cats])
-def logit_pred(tr, te):
-    clf = LogisticRegression(max_iter=2000, C=0.05); Xtr, rows = xrows(tr); m, sd = Xtr.mean(0), Xtr.std(0) + 1e-6
-    clf.fit((Xtr - m) / sd, CT[rows]); return clf.predict((x1(te) - m) / sd)
+def logit_pred(tr, te):   # ㉯ 몸통 → 범주: 서버 venv에 sklearn이 없어 로지스틱 대신 one-hot 릿지 분류(argmax, α 1 고정)
+    Xtr, rows = xrows(tr); T = np.eye(len(CATS))[[ci[c] for c in CT[rows]]]; r = Ridge(Xtr, T)
+    return np.array(CATS)[np.argmax(r.pred(x1(te), 1.0), 1)]
 def predcat(src, tr, te):
     if src == 'ga': return CP10[te]
     if src == 'da': return CT[te]
