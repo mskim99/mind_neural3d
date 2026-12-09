@@ -68,6 +68,9 @@ p.add_argument('--ss_only', type=int, default=0)   # 12-08 G-14 t0 고르기: 1�
 p.add_argument('--ss_z', default='')   # gen (11-10, B 3단계): 1단계(형상)를 건너뛰고 이 폴더의 형상 잠재 z [8,16³] → 디코더 > 0 → coords. 외형은 --slat_text 필수, 각 z 옆 흰 배경 스냅샷 png도 저장
 p.add_argument('--ss_noise', default='cuda', choices=['cuda', 'cpu'])   # ss (11-12, 판정 1c): cpu면 TRELLIS sample_sparse_structure처럼 CPU에서 noise를 뽑아 옮김 → bs 1 · 같은 seed면 gen의 1단계 z와 같음
 p.add_argument('--z32', type=int, default=0)   # ss: 1이면 z를 fp16으로 줄이지 않고 그대로 저장 (V-4c, --pred 경로와 같은 점유를 얻으려고)
+p.add_argument('--seed_map', default='')   # 12-09 G-20s: {이름: seed} json — 그 물체는 이 seed로 시작(없는 이름은 --seed)
+p.add_argument('--occ_in', default='')   # 12-09 G-20s: <폴더>/<이름>.npy(packbits 64³ 점유, --save_occ 형식)가 있으면 1단계를 돌리지 않고 그 점유를 좌표로 써서 외형 단계만
+p.add_argument('--app_seed', type=int, default=-1)   # 12-09 G-20s: ≥ 0이면 1단계가 끝난 뒤 외형 단계 직전에 torch.manual_seed(app_seed) 후 1단계 크기 CPU noise [1, C, R³]를 한 번 뽑아 버림 → 외형 noise가 'seed = app_seed로 처음부터 돌린 생성'과 같은 무작위 수에서 시작
 p.add_argument('--ss_rng', type=int, default=0)   # gen --ss_z (11-25, V-4c): 1이면 seed 뒤에 형상 단계가 쓰는 CPU noise [1, 8, 16³]를 한 번 뽑아 버림 → 외형 단계 noise가 --pred 경로와 같은 무작위 수에서 시작
 p.add_argument('--img_sigma', type=float, default=3.0)   # V-18b op: blur = 가우시안 σ px, sharp = unsharp mask (같은 σ, 150 %) — 원본 1024² 프레임에서 (추정 기본값)
 p.add_argument('--model', default='')   # 비우면 HF 캐시의 TRELLIS-image-large 스냅샷 폴더를 직접 씀 (오프라인)
@@ -157,7 +160,8 @@ def set_film(name):
     if FILM is not None: FILM.z = torch.tensor([FZ[name]], dtype=torch.float32, device='cuda') if name in FZ else None
 STEER = {}; CUR = {'name': None}
 import json; SSI = json.load(open(a.ss_init, encoding='utf-8')) if a.ss_init else {}   # 12-08 G-14
-SSG = json.load(open(a.ss_g3d, encoding='utf-8')) if a.ss_g3d else {}   # 12-09 G-19
+SSG = json.load(open(a.ss_g3d, encoding='utf-8')) if a.ss_g3d else {}
+SEEDMAP = {k: int(v) for k, v in json.load(open(a.seed_map, encoding='utf-8')).items()} if a.seed_map else {}   # 12-09 G-20s   # 12-09 G-19
 if SSG:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from g19_g import load_g; G19 = load_g(a.ss_g3d_g); print('G-19 가이던스', len(SSG), '| s', a.ss_g3d_s, '| 앞', a.ss_g3d_frac, flush=True)
 import json
@@ -259,7 +263,11 @@ def sdedit(slat0, cond2, t0):   # 정규화 공간에서 t0까지 노이즈 → 
 
 
 def generate(cond, cond2, z=None):
-    if z is not None:   # TRELLIS sample_sparse_structure의 마지막 줄과 같은 식
+    _occf = f'{a.occ_in}/{CUR.get("name")}.npy' if a.occ_in else ''
+    if _occf and os.path.exists(_occf):   # G-20s: 주어진 1단계 점유 그대로
+        _o = np.unpackbits(np.load(_occf))[: 64 ** 3].reshape(64, 64, 64).astype(bool); _c = torch.from_numpy(np.argwhere(_o)).int()
+        coords = torch.cat([torch.zeros(len(_c), 1, dtype=torch.int32), _c], 1).cuda()
+    elif z is not None:   # TRELLIS sample_sparse_structure의 마지막 줄과 같은 식
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z) > a.ss_thr)[:, [0, 2, 3, 4]].int()
         if len(coords) == 0: return None   # 빈 형상 (prior 생성 z) → 호출한 쪽에서 건너뜀
     elif SSG.get(CUR.get('name')):   # 12-09 G-19: 1단계를 TRELLIS sample과 같은 시간표로 직접 돌리며 가이던스 (s = 0이면 기준과 같음)
@@ -297,6 +305,8 @@ def generate(cond, cond2, z=None):
         coords = torch.argwhere(pipe.models['sparse_structure_decoder'](z_) > a.ss_thr)[:, [0, 2, 3, 4]].int()
     CUR['coords'] = coords
     if a.ss_only: return {'ss_only': True}
+    if a.app_seed >= 0:   # G-20s
+        torch.manual_seed(a.app_seed); _fm2 = pipe.models['sparse_structure_flow_model']; torch.randn(1, _fm2.in_channels, _fm2.resolution, _fm2.resolution, _fm2.resolution)
     if TP is not None:
         slat = TP.sample_slat(mix_cond(CUR['name']) or TP.get_cond([cond2]), coords)   # cond2 = 문장 (A-7 --slat_mix면 두 문장 임베딩 보간)
     elif a.slat_pred and a.slat_t0 < 1:
@@ -428,7 +438,7 @@ else:
             (cond, cond2), z = load_conds(name), None
         if cond2 is None: print('외형 토큰 없음', name, flush=True); continue
         set_steer(name); set_film(name); CUR['name'] = name
-        torch.manual_seed(a.seed)
+        torch.manual_seed(SEEDMAP.get(name, a.seed))
         if a.ss_z and a.ss_rng:   # TRELLIS sample_sparse_structure: torch.randn(n, C, R, R, R) (CPU) → .to(device)와 같은 소비
             _fm = pipe.models['sparse_structure_flow_model']; torch.randn(1, _fm.in_channels, _fm.resolution, _fm.resolution, _fm.resolution)
         with torch.no_grad():
