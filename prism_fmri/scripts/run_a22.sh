@@ -22,13 +22,14 @@ echo "=== A-22 시작 $(date '+%m-%d %H:%M:%S') | GPU $CUDA_VISIBLE_DEVICES | �
 if [ ! -f $T/read/a22_sub-0008.npz ]; then freewait 9000
   (cd $W/run && $PY $PR/a22_read.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --tgt $W/prism_a9/app_target_global.npz --tgt_head $W/data/shape_targets/app_target.npz --v5 $W/tmp/v5_feat.npz --out $T/read) 2>&1 | grep -aE "A22_|Error|Traceback|assert"; fi
 [ -f $T/read/a22_sub-0001.npz ] || { echo "판독 실패 — 멈춤"; exit 1; }
+ls $TK | sed "s/.npy$//" > $T/in/names.txt
 $PY $PR/a22_prep.py $G/runs_s3_b06_0.6.json $T/read/a22_sub-0001.npz $T/in
 # ① 생성: 세 세트(한 번 띄움) → 손잡이 예시
 gen() { if [ $(ls $T/raw/*/*/*.glb 2>/dev/null | wc -l) -lt 312 ]; then echo "GEN|a22|start(잠금 대기 포함)|$(date +%H:%M:%S)"
-    mgpy $PR/trellis_tools.py gen --trellis_repo $MG/repo/third_party/TRELLIS --pred $TK --gen_names $W/prism_g20k/from4090/test104.txt --slat_text $G/prompt_text.json --steer_runs $T/in/runs_a22.json --text_model microsoft/TRELLIS-text-base --seed 42 --out $T/raw > $T/in/gen.log 2>&1; fi
+    mgpy $PR/trellis_tools.py gen --trellis_repo $MG/repo/third_party/TRELLIS --pred $TK --gen_names $T/in/names.txt --slat_text $G/prompt_text.json --steer_runs $T/in/runs_a22.json --text_model microsoft/TRELLIS-text-base --seed 42 --save_occ 1 --out $T/raw > $T/in/gen.log 2>&1; fi
   for s in br cx cxsh; do S=$T/in/$s; mkdir -p $S; ln -sfn $T/raw/$s $S/gen; ln -sfn $TK $S/tokens; (cd $S/gen && sha256sum */*.glb > $S/glb.sha256); echo "GEN|$s|$(ls $S/gen/*/*.glb | wc -l) / 104|$(date +%H:%M:%S)"; done
   if [ $(ls $T/raw_knob/*/*/*.glb 2>/dev/null | wc -l) -lt $(( 2 * $(wc -l < $T/in/knob_names.txt) )) ]; then
-    mgpy $PR/trellis_tools.py gen --trellis_repo $MG/repo/third_party/TRELLIS --pred $TK --gen_names $T/in/knob_names.txt --slat_text $G/prompt_text.json --steer_runs $T/in/runs_knob.json --text_model microsoft/TRELLIS-text-base --seed 42 --out $T/raw_knob > $T/in/gen_knob.log 2>&1; fi
+    mgpy $PR/trellis_tools.py gen --trellis_repo $MG/repo/third_party/TRELLIS --pred $TK --gen_names $T/in/knob_names.txt --slat_text $G/prompt_text.json --steer_runs $T/in/runs_knob.json --text_model microsoft/TRELLIS-text-base --seed 42 --save_occ 1 --out $T/raw_knob > $T/in/gen_knob.log 2>&1; fi
   echo "GEN|knob|$(ls $T/raw_knob/*/*/*.glb 2>/dev/null | wc -l)|$(date +%H:%M:%S)"; }
 gen &
 # ② 평가: 8지표 · CLIP (evalset, yawsel = noA 것) → 진단 렌더 세밀함
