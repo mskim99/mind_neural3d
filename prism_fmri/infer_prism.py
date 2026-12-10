@@ -69,8 +69,10 @@ for sub in (a.subs.split(',') if a.subs else SUBS):
             x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, dsub, 'npy_data', k + '.npy')).astype(np.float32)[FRAMES] for k in tk[i:i + a.bs]])).cuda()
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
                 o_ = model(x, torch.tensor(FRAMES).expand(len(x), -1).cuda(), torch.full((len(x),), si, dtype=torch.long, device='cuda'))
-            for kk in (('sem_feat', 'sem_vec') if a.off == 'S' else ('var_feat',)): acc_[kk] = acc_.get(kk, 0) + o_[kk].float().sum(0, keepdim=True)
+            for kk in (('sem_feat', 'sem_vec') if a.off == 'S' else ('var_feat',)):
+                if o_[kk] is not None: acc_[kk] = acc_.get(kk, 0) + o_[kk].float().sum(0, keepdim=True)   # P-10(v_patch 0): 디코더 Appearance 특징 없음 → 바꿀 것 없음, 토큰 = keep과 같음
         REF = {kk: v / len(tk) for kk, v in acc_.items()}; print(f'[off {a.off}] train {len(tk)} 평균으로 바꿈: ' + ', '.join(f'{kk} {tuple(v.shape)}' for kk, v in REF.items()), flush=True)
+        if not REF: print(f'[off {a.off}] 이 모델은 디코더에 들어가는 해당 갈래 특징이 없음 → 토큰은 keep과 같음 (생성 입력 쪽에서 끔)', flush=True)
     comp = {k: [] for k in ('name', 'sem', 'var', 'perc', 'cls_pred', 'cls_score', 'cls', 'subj_pred', 'tok_pool', 'img', 'clip', 'vt', 'zb', 'w_ent', 'w_max', 'app', 'bri')}
     for i in range(0, len(ids), a.bs):
         ks = ids[i:i + a.bs]
