@@ -24,6 +24,7 @@ p.add_argument('--fmri_sub', default='')   # AP · APAC (MinD-3D++ Tab.3, "model
 p.add_argument('--list', default='')       # 물체 목록 파일 (기본 annotations/core_<split>_list.txt, APAC는 annotations/apac_list.txt)
 p.add_argument('--own_stats', default='', choices=['', 'train', 'list'])   # 11-21 P-2: 새 피험자 자기 fMRI로 feat_norm 통계 (위 설명)
 p.add_argument('--rw_common', type=int, default=0, choices=[0, 1])         # 11-21 P-2: 영역 가중 피험자별 조정 0 (공통 가중만)
+p.add_argument('--off', default='', choices=['', 'S', 'A'])   # 12-10 AB-3: S = 디코더 Semantic 특징 + P-10 고르기 입력(sem_vec)을, A = 디코더 Appearance 특징(var_feat)을 그 피험자 train 1300 평균(상수)으로. 출력 폴더 끝에 _offS / _offA
 p.add_argument('--film_off', type=int, default=0, choices=[0, 1])   # 12-07 P-6 ②: 1이면 Perceptive FiLM을 끔(γ = β = 0, 나머지 그대로). 출력 폴더 끝에 _filmoff
 a = p.parse_args()
 ck = torch.load(a.ckpt, map_location='cpu')
@@ -49,7 +50,7 @@ if a.fold: fk, fn = map(int, a.fold.split('/')); ids = [k for i, k in enumerate(
 if a.names: _w = {l.split()[-1] for l in open(a.names) if l.strip()}; ids = [k for k in ids if k.split('/')[1] in _w]
 for sub in (a.subs.split(',') if a.subs else SUBS):
     dsub = a.fmri_sub or sub                                    # fMRI를 읽는 피험자 폴더
-    od = f'{a.out}/{dsub}_{a.perceptive}' if not a.fmri_sub else f'{a.out}/{dsub}_new_{a.perceptive}' if a.own_stats else f'{a.out}/{dsub}_as{sub[-2:]}_{a.perceptive}'; od += '_filmoff' if a.film_off else ''; os.makedirs(f'{od}/tokens', exist_ok=True); si = SUBS.index(sub)
+    od = f'{a.out}/{dsub}_{a.perceptive}' if not a.fmri_sub else f'{a.out}/{dsub}_new_{a.perceptive}' if a.own_stats else f'{a.out}/{dsub}_as{sub[-2:]}_{a.perceptive}'; od += '_filmoff' if a.film_off else ''; od += f'_off{a.off}' if a.off else ''; os.makedirs(f'{od}/tokens', exist_ok=True); si = SUBS.index(sub)
     if a.own_stats:                                             # train_prism.py feat_norm 계산과 같은 식 (자기 fMRI만, 라벨 · 짝 안 씀)
         sk = ids if a.own_stats == 'list' else [l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt')) if l.strip()]
         n_ = 0; s1 = torch.zeros(257, 1024, device='cuda', dtype=torch.float64); s2 = torch.zeros_like(s1)
@@ -61,6 +62,15 @@ for sub in (a.subs.split(',') if a.subs else SUBS):
                 s1 += t.sum(0); s2 += (t * t).sum(0); n_ += len(t)
         mu = s1 / n_; model.feat_mu[si] = mu.float(); model.feat_sd[si] = ((s2 / n_ - mu * mu).clamp_min(0).sqrt() + 1e-6).float()
         print(f'[own_stats] {dsub} 자기 fMRI ({a.own_stats}, 물체 {len(sk)} · 표본 {n_})로 feat_norm 통계 · 평균 |mu| {float(mu.abs().mean()):.3f} · 평균 sd {float(model.feat_sd[si].mean()):.3f}', flush=True)
+    REF = {}
+    if a.off:                                                   # AB-3: test를 보지 않고 그 피험자 train 1300 물체 평균을 '정보 없음' 상수로
+        tk = [l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt')) if l.strip()]; acc_ = {}
+        for i in range(0, len(tk), a.bs):
+            x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, dsub, 'npy_data', k + '.npy')).astype(np.float32)[FRAMES] for k in tk[i:i + a.bs]])).cuda()
+            with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
+                o_ = model(x, torch.tensor(FRAMES).expand(len(x), -1).cuda(), torch.full((len(x),), si, dtype=torch.long, device='cuda'))
+            for kk in (('sem_feat', 'sem_vec') if a.off == 'S' else ('var_feat',)): acc_[kk] = acc_.get(kk, 0) + o_[kk].float().sum(0, keepdim=True)
+        REF = {kk: v / len(tk) for kk, v in acc_.items()}; print(f'[off {a.off}] train {len(tk)} 평균으로 바꿈: ' + ', '.join(f'{kk} {tuple(v.shape)}' for kk, v in REF.items()), flush=True)
     comp = {k: [] for k in ('name', 'sem', 'var', 'perc', 'cls_pred', 'cls_score', 'cls', 'subj_pred', 'tok_pool', 'img', 'clip', 'vt', 'zb', 'w_ent', 'w_max', 'app', 'bri')}
     for i in range(0, len(ids), a.bs):
         ks = ids[i:i + a.bs]
@@ -68,6 +78,7 @@ for sub in (a.subs.split(',') if a.subs else SUBS):
         fi = torch.tensor(FRAMES).expand(len(ks), -1).cuda()
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
             out = model(x, fi, torch.full((len(ks),), si, dtype=torch.long, device='cuda'), perceptive_override=None if a.perceptive == 'keep' else 'mean',
+                        sem_override=REF['sem_feat'].expand(len(ks), -1, -1) if 'sem_feat' in REF else None, var_override=REF['var_feat'].expand(len(ks), -1, -1) if 'var_feat' in REF else None, match_override=REF.get('sem_vec'),
                         sil=torch.from_numpy(np.stack([OSIL.get((dsub, k.split('/')[1]), OSIL.get(('*', k.split('/')[1]))) for k in ks])).cuda() if OSIL else None)
         if a.tok_pool: comp['tok_pool'].append(pool(out['cond_tokens'].float()).half().cpu())
         for j, k in enumerate(ks if a.save_tokens else []):
