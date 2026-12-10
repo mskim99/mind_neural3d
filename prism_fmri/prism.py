@@ -506,7 +506,7 @@ class Prism(nn.Module):
             order = torch.cat(order); inv = torch.empty_like(order); inv[order] = torch.arange(len(order), device=order.device)
             return torch.cat(outs)[inv]
 
-    def forward(self, fmri, frame_idx, subj=None, perceptive_override=None, sem_override=None, var_override=None, sil=None, bank_idx=None, bank_init=False, view_idx=None):   # view_idx [B]: G-12 학습에서 표본마다 뷰 하나만 (None이면 n_views 전부)
+    def forward(self, fmri, frame_idx, subj=None, perceptive_override=None, sem_override=None, var_override=None, sil=None, bank_idx=None, bank_init=False, view_idx=None, match_override=None):   # view_idx [B]: G-12 학습에서 표본마다 뷰 하나만 (None이면 n_views 전부)
         """fmri [B, T, 256, 256], frame_idx [B, T] (fMRI 프레임 번호, 0~9), subj [B] 피험자 번호 (없으면 0).
         perceptive_override: 평가 때 Perceptive 벡터를 바꿔 끼우기 ('mean' → 배치 평균 = 사실상 버리기, 텐서 → 그 값).
         sem_override · var_override (11-12 판정 2): 디코더에 들어가는 Semantic Features [B, 256, dc] · Variational Features [B, T, dc]를 바꿔 끼우기
@@ -625,6 +625,7 @@ class Prism(nn.Module):
         if self.bank_K:                                                              # P-5: Match to Bank · Peer Contrast → z_B
             src = p if getattr(self, 'bank_in', 'perc') == 'perc' else torch.cat([out['sem_vec'], out['var_vec']], -1).detach().float()   # P-9: 기울기 끊음
             sm = out['sem_vec'].detach().float() if getattr(self, 'match_in', 'bank') == 'sem' else None   # P-10: 고르기만 Semantic 출력 (기울기 끊음)
+            if sm is not None and match_override is not None: sm = match_override.float().expand_as(sm)   # 12-10 AB-3 −Semantic: 고르기 입력을 상수(train 평균 sem_vec)로 → 물체마다 같은 Bank 가중
             if bank_init: return {'bank_cur': self.bank_cur(src, subj), 'sv_raw': src if sm is None else sm, **({'match_cur': self.match_cur(sm, subj)} if sm is not None else {})}
             pb, binfo = self._bank(src, subj, bank_idx, sm); out.update(binfo)
             if perceptive_override is not None: pb = pb.mean(0, keepdim=True).expand_as(pb) if isinstance(perceptive_override, str) else perceptive_override
