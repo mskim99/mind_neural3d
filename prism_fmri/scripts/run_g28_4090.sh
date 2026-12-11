@@ -3,7 +3,7 @@
 #  정답 = 겉면 GT 구조(g10_surface band2, 로컬에서 계산해 올림) → 구조 인코더 평균 잠재. 학습 1,169 · 검증 130 = G-27(5090 prism_g27/lists) 그대로
 #  MODE=prep  (GPU $GPU): 조건 뽑기(g28_feat.py, P-10) → test 토큰이 prism_p10/infer_test 것과 같은지 → encz 겉면 → iouz
 #  MODE=smoke (GPU $GPU, SET=a|b): 30 step (손실 유한 · 파라미터 수 · 최대 메모리)
-#  MODE=train (GPU $GPU, SET=a|b, STEPS 기본 4000, RESUME=state 파일이면 이어서)
+#  MODE=train (GPU $GPU, SET=a|b|b36, STEPS 기본 4000, RESUME=state 파일이면 이어서). NOISE = 조건 잡음(기본 0; 12-12 02:24 사용자: ㉯36 = SET b36 NOISE 0.36)
 # 사용: MODE=prep GPU=0 nohup bash run_g28_4090.sh > $W/prism_g28/logs/prep.log 2>&1 < /dev/null &
 SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh > /dev/null || exit 1
 export CUDA_VISIBLE_DEVICES=$GPU
@@ -26,7 +26,7 @@ P
 fi
 C="--cond tok"; [ "$SET" = a ] && C="--cond mixed --adapter 1"
 A=(train $C --lora_r 64 --lora_alpha 64 --data $F/train --z $G/zsurf --train_list $G/lists/train_uids.txt --val_list $G/lists/val_uids.txt
-   --bs ${BS:-8} --accum ${ACC:-1} --lr 1e-4 --lr_new 1e-4 --tok_noise 0 --p_uncond 0.1 --seed 1 --ema 0.999 --trellis_repo $TR)
+   --bs ${BS:-8} --accum ${ACC:-1} --lr 1e-4 --lr_new 1e-4 --tok_noise ${NOISE:-0} --p_uncond 0.1 --seed 1 --ema 0.999 --trellis_repo $TR)
 if [ $MODE = smoke ]; then
   mgpy $PR/v4_train.py "${A[@]}" --steps 30 --val_every 1000 --save "" --out $G/smoke_$SET 2>&1 | grep -avE "^\s*$" | tail -12
 else
