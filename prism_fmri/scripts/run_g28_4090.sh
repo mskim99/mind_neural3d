@@ -25,12 +25,13 @@ P
   echo "=== G28_PREP_DONE $(date '+%m-%d %H:%M:%S') | 디스크 $(df -h $W | tail -1 | awk '{print $4}')"; exit 0
 fi
 C="--cond tok"; [ "$SET" = a ] && C="--cond mixed --adapter 1"
-A=(train $C --lora_r 64 --lora_alpha 64 --data $F/train --z $G/zsurf --train_list $G/lists/train_uids.txt --val_list $G/lists/val_uids.txt
-   --bs ${BS:-8} --accum ${ACC:-1} --lr 1e-4 --lr_new 1e-4 --tok_noise ${NOISE:-0} --p_uncond 0.1 --seed 1 --ema 0.999 --trellis_repo $TR)
+# 12-12 G-29: 설정 탐색용 값 (기본 = G-28 그대로) — RANK(α도 같은 값, ALPHA로 따로) · LR · PUNC(조건 버림) · SAVE(저장 step 목록)
+A=(train $C --lora_r ${RANK:-64} --lora_alpha ${ALPHA:-${RANK:-64}} --data $F/train --z $G/zsurf --train_list $G/lists/train_uids.txt --val_list $G/lists/val_uids.txt
+   --bs ${BS:-8} --accum ${ACC:-1} --lr ${LR:-1e-4} --lr_new ${LR:-1e-4} --tok_noise ${NOISE:-0} --p_uncond ${PUNC:-0.1} --seed 1 --ema 0.999 --trellis_repo $TR)
 if [ $MODE = smoke ]; then
   mgpy $PR/v4_train.py "${A[@]}" --steps 30 --val_every 1000 --save "" --out $G/smoke_$SET 2>&1 | grep -avE "^\s*$" | tail -12
 else
-  mgpy $PR/v4_train.py "${A[@]}" --steps ${STEPS:-4000} --val_every 500 --save_best 1 --save ${STEPS:-4000} --out $G/ft_$SET ${RESUME:+--resume $RESUME} > $G/logs/train_$SET.log 2>&1
+  mgpy $PR/v4_train.py "${A[@]}" --steps ${STEPS:-4000} --val_every 500 --save_best 1 --save ${SAVE:-${STEPS:-4000}} --out $G/ft_$SET ${RESUME:+--resume $RESUME} > $G/logs/train_$SET.log 2>&1
   grep -aE "\[lists\]|\[train\]|TRAIN_DONE|Error|Traceback" $G/logs/train_$SET.log | tail -4
 fi
 echo "=== G28_${MODE}_${SET}_DONE $(date '+%m-%d %H:%M:%S')"
