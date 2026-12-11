@@ -35,6 +35,11 @@ p.add_argument('--mix_img', type=int, default=0)   # 12-07 G-7 ㉯: 1이면 묶�
 p.add_argument('--tokmod', type=int, default=0); p.add_argument('--tokmod_heads', type=int, default=8)   # 12-07 G-9: > 0이면 형상 단계 전부 고정, 조건 토큰 보정 모듈(Transformer 이 층 수 · 폭 1024 · head)만 학습(lr = --lr_new). 출력 = 입력 + 모듈(입력), 마지막 Linear 0 시작. 조건 버림(0 토큰)은 모듈을 안 지남
 p.add_argument('--img_tok', default='')   # 기본 <tgt>/dino (자극 프레임 0 DINOv2 = TRELLIS 원래 이미지 조건)
 p.add_argument('--trellis_repo', default='/home/oem/jhj/meshgen_tools/repo/third_party/TRELLIS')
+p.add_argument('--gt_views', default='')   # 12-12 G-27: 조건 = GT 그림 토큰만(fMRI 없음). <폴더>/<k>/<uid>.npy (자극 영상 프레임 k의 dino 토큰), step마다 물체의 있는 프레임 중 무작위 1장. --train_uids · --val_uids 필요, --data 무시, 토큰 잡음 없음. 비우면 지금 동작
+p.add_argument('--train_uids', default=''); p.add_argument('--val_uids', default='')   # G-27: uid 한 줄씩. 검증은 프레임 --val_view 고정
+p.add_argument('--val_view', default='0')
+p.add_argument('--ema', type=float, default=0.0)   # G-27: > 0이면 학습 파라미터 EMA. 검증 손실 · ft_best는 EMA 가중치로, 마지막 online 가중치는 ft_online_<step>.pt. 0 = 지금 동작
+p.add_argument('--save_best', type=int, default=0)   # G-27: 1이면 검증할 때마다 검증 손실이 가장 낮으면 ft_best.pt(+ lora_best.pt) 덮어씀, best.json에 step · 값
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True)
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers'); os.environ.setdefault('SPARSE_ATTN_BACKEND', 'xformers')
 import torch, torch.nn as nn, torch.nn.functional as F
@@ -136,7 +141,10 @@ def save_ft(m, path):   # 학습한 파라미터만. LoRA면 합친 to_q · to_k
         torch.save(sd, path); torch.save({n_: q.detach().cpu() for n_, q in m.named_parameters() if q.requires_grad}, os.path.join(os.path.dirname(path), 'lora_' + os.path.basename(path)[3:]))
     else: torch.save({n_: q.detach().cpu() for n_, q in m.named_parameters() if q.requires_grad}, path)
 
-def load_cond(d, u, tokv):
+def load_cond(d, u, tokv, view=None):
+    if d == 'GT':   # G-27: GT 그림 토큰 (view 없으면 무작위 프레임)
+        k = view if view is not None else GV[u][np.random.randint(len(GV[u]))]
+        return torch.from_numpy(np.load(f'{a.gt_views}/{k}/{u}.npy')).float()
     c = torch.from_numpy(np.load(f'{d}/tokens/{u}.npy')).float()
     if tokv:
         v = torch.from_numpy(np.load(f'{d}/var/{u}.npy')).float(); c = torch.cat([c, F.pad(v, (0, 1024 - v.shape[1]))], 0)
@@ -152,6 +160,16 @@ if a.mode == 'train':
         uu = sorted({u for _, u in items}); hu = set(np.random.default_rng(0).permutation(uu)[: int(round(len(uu) * a.hold))].tolist())
         VAL = [(d, u) for d, u in items if u in hu]; items = [(d, u) for d, u in items if u not in hu]
         json.dump(sorted(hu), open(f'{a.out}/val_uids.json', 'w'))
+    GV = {}
+    if a.gt_views:   # G-27: fMRI 없이 GT 그림 토큰 ↔ GT 구조 잠재
+        assert not tokv and not a.mix_img and a.shuffle_in_cat < 0 and a.hold == 0 and a.tokmod == 0
+        rd = lambda f: [l.strip().split('/')[-1] for l in open(f) if l.strip()]
+        tu, vu = rd(a.train_uids), rd(a.val_uids); assert tu and vu and not (set(tu) & set(vu)), '학습 · 검증 uid 겹침'
+        VW = sorted(os.listdir(a.gt_views)); GV = {u: [k for k in VW if os.path.exists(f'{a.gt_views}/{k}/{u}.npy')] for u in tu + vu}
+        items = [('GT', u) for u in tu if GV[u] and os.path.exists(f'{a.z}/{u}.npy')]
+        VAL = [('GT', u) for u in vu if a.val_view in GV[u] and os.path.exists(f'{a.z}/{u}.npy')]
+        nv = np.array([len(GV[u]) for _, u in items])
+        print(f'[G-27] GT 그림 조건 | 학습 물체 {len(items)} / 목록 {len(tu)} · 검증 {len(VAL)} / {len(vu)} (프레임 {a.val_view} 고정) | 프레임 폴더 {VW} | 물체당 프레임 최소 {nv.min()} · 평균 {nv.mean():.2f}', flush=True)
     ZM = {}
     if a.shuffle_in_cat >= 0:   # G-2 대조: 범주 안 derangement (섞은 뒤 한 칸 돌림 → 자기 자신 없음)
         cat = {l.strip().split('/')[1]: l.strip().split('/')[0] for l in open(a.ann) if l.strip()}
@@ -177,7 +195,7 @@ if a.mode == 'train':
         m.eval(); L = []
         with torch.no_grad():
             for (d, u), (t, e) in zip(VAL[:200], VT):
-                c = load_cond(d, u, tokv)[None].to(dev); x0 = torch.from_numpy(np.load(f'{a.z}/{u}.npy'))[None].float().to(dev); t = t.to(dev); e = e.to(dev); tt = t.view(-1, 1, 1, 1, 1)
+                c = load_cond(d, u, tokv, a.val_view if d == 'GT' else None)[None].to(dev); x0 = torch.from_numpy(np.load(f'{a.z}/{u}.npy'))[None].float().to(dev); t = t.to(dev); e = e.to(dev); tt = t.view(-1, 1, 1, 1, 1)
                 with torch.autocast('cuda', dtype=torch.bfloat16): pr = m((1 - tt) * x0 + (1e-5 + (1 - 1e-5) * tt) * e, t * 1000, c)
                 L.append(F.mse_loss(pr.float(), (1 - 1e-5) * e - x0).item())
         m.train(); return float(np.mean(L))
@@ -187,6 +205,16 @@ if a.mode == 'train':
     fs0 = fsum() if a.tokmod > 0 else 0.0
     groups = [{'params': old, 'lr': a.lr}] + ([{'params': new, 'lr': a.lr_new}] if new else [])
     opt = torch.optim.AdamW(groups, weight_decay=0.0); params = old + new
+    EMA = {n_: q.detach().clone() for n_, q in m.named_parameters() if q.requires_grad} if a.ema > 0 else None   # G-27
+    def ema_upd():
+        with torch.no_grad():
+            for n_, q in m.named_parameters():
+                if n_ in EMA: EMA[n_].mul_(a.ema).add_(q.detach(), alpha=1 - a.ema)
+    def ema_swap():   # 모델 ↔ EMA 맞바꿈 (두 번 하면 원래대로)
+        with torch.no_grad():
+            for n_, q in m.named_parameters():
+                if n_ in EMA: _t = q.data.clone(); q.data.copy_(EMA[n_]); EMA[n_].copy_(_t)
+    BEST = [0, float('inf')]
     print(f'[train] cond {a.cond} | LoRA r {a.lora_r} α {a.lora_alpha} | 원래 조건 섞기 {a.mix_img} (이미지 물체 {len(IMG)}) | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}', flush=True)
     SAVE = {int(x) for x in a.save.split(',') if x}; log = open(f'{a.out}/train_log.csv', 'a'); log.write('step,loss,gate_mean_abs,sec_per_step,val_loss,max_mem_gb\n')
     v0 = val_loss(); print(f'[val] step 0 {v0:.4f}', flush=True); log.write(f'0,,,,{v0:.5f},\n')
@@ -198,7 +226,7 @@ if a.mode == 'train':
         if pi + nf > len(perm): perm, pi = np.random.permutation(len(items)), 0
         bt = [items[k] for k in perm[pi:pi + nf]]; pi += nf
         c = torch.stack([load_cond(d, u, tokv) for d, u in bt]).to(dev); x0 = torch.stack([torch.from_numpy(np.load(f'{a.z}/{ZM.get(u, u)}.npy')) for d, u in bt]).float().to(dev)
-        tk = c[:, :NT]; c[:, :NT] = tk + torch.randn_like(tk) * (a.tok_noise * tk.norm(dim=-1, keepdim=True) / 32.0)
+        if not a.gt_views: tk = c[:, :NT]; c[:, :NT] = tk + torch.randn_like(tk) * (a.tok_noise * tk.norm(dim=-1, keepdim=True) / 32.0)   # G-27: GT 그림 조건엔 잡음 없음
         if IMG:   # G-7 ㉯: 뒤 절반 = 자극 프레임 0 이미지 토큰 ↔ GT (잡음 없음)
             if ii + (a.bs - nf) > len(ip): ip, ii = np.random.permutation(len(IMG)), 0
             ub = [IMG[k] for k in ip[ii:ii + a.bs - nf]]; ii += a.bs - nf; it = a.img_tok or f'{a.tgt}/dino'
@@ -211,14 +239,24 @@ if a.mode == 'train':
         loss = F.mse_loss(pr.float(), (1 - 1e-5) * e - x0)
         (loss / a.accum).backward(); run.append(loss.item())
       torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step()
+      if EMA is not None: ema_upd()
       if True:
         if step % 50 == 0 or step == a.steps:
             sp = (time.time() - t0) / step; gm = float(np.mean([abs(float(b.ad.g)) for b in m.fm.blocks])) if tokv else 0.0
-            vl = val_loss() if (VAL and (step % a.val_every == 0 or step == a.steps)) else float('nan'); mm = torch.cuda.max_memory_allocated() / 2 ** 30
+            vl = float('nan'); mm = torch.cuda.max_memory_allocated() / 2 ** 30
+            if VAL and (step % a.val_every == 0 or step == a.steps):
+                if EMA is not None: ema_swap()
+                vl = val_loss()
+                if a.save_best and vl < BEST[1]:
+                    BEST[:] = [step, vl]; save_ft(m, f'{a.out}/ft_best.pt'); json.dump({'step': step, 'val_loss': vl, 'ema': a.ema}, open(f'{a.out}/best.json', 'w')); print(f'최저 검증 {vl:.5f} @ {step} → ft_best.pt', flush=True)
+                if EMA is not None: ema_swap()
             log.write(f'{step},{np.mean(run):.5f},{gm:.5f},{sp:.3f},{vl:.5f},{mm:.1f}\n'); log.flush()
             print(f'[train {a.cond}] step {step}/{a.steps} loss {np.mean(run):.4f} val {vl:.4f} |g| {gm:.4f} {sp:.2f}s/step 메모리 {mm:.1f} GB 끝 {kst(t0 + sp * a.steps)} KST', flush=True); run = []
-        if step in SAVE:
-            save_ft(m, f'{a.out}/ft_{step}.pt'); print('저장', f'{a.out}/ft_{step}.pt', flush=True)
+        if step in SAVE:   # EMA면 EMA 가중치로 저장
+            if EMA is not None: ema_swap()
+            save_ft(m, f'{a.out}/ft_{step}.pt'); print('저장', f'{a.out}/ft_{step}.pt', '(EMA)' if EMA is not None else '', flush=True)
+            if EMA is not None: ema_swap()
+    if EMA is not None: save_ft(m, f'{a.out}/ft_online_{a.steps}.pt'); print('저장 online', f'{a.out}/ft_online_{a.steps}.pt', flush=True)
     if a.tokmod > 0: fs1 = fsum(); print(f'[G-9] 형상 단계 가중치 절댓값 합 시작 {fs0:.6f} → 끝 {fs1:.6f} ({"같음" if fs0 == fs1 else "다름!"})', flush=True)
     print('TRAIN_DONE', flush=True); sys.exit()
 
