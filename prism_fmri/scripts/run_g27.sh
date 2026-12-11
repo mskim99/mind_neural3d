@@ -4,6 +4,7 @@
 #  smoke : 30 step / train : 4,000 step — cross-attention Q · V LoRA r = α = 32(B = 0 시작), lr 1e-4, 묶음 4 × 누적 2, EMA 0.999, 500 step마다 검증(EMA, 프레임 0 고정) → ft_best.pt
 #  A     : 관문 A — test 104에 정답 프레임 0 토큰(shape_targets/dino) → 1단계(seed 42, CPU noise, bs 1) 얼린 · 튜닝 → IoU · 자기 GT 비율 · 덩어리 + G-7 16개 끝까지 생성(외형 = G-7과 같은 피험자 1 문장 · 조향)
 #  B     : 관문 B — 피험자 1 지금 모델 토큰(P-10, prism_p10/in/tokens) → 1단계 얼린 · 튜닝 → IoU · 자기 GT 비율(범주 맞힘만 따로)
+#  B2    : (12-12 04:15 사용자 "관문 B 해 보고 정량 정성") 같은 토큰 · 문장 · 조향 · seed 42로 test 104 끝까지 생성 얼린 · 튜닝 → 각자 방향 보정 → 8지표 → CLIP
 # 사용: nohup bash /home/oem/jhj/MinD-3D++/mind_neural3d/prism_fmri/scripts/run_g27.sh prep smoke train A > /home/oem/jhj/MinD-3D++/logs/g27.log 2>&1 < /dev/null & disown
 # 진행: watch -n 1 'bash /home/oem/jhj/MinD-3D++/mind_neural3d/prism_fmri/scripts/status_g27.sh'
 SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh || exit 1
@@ -12,7 +13,17 @@ I=$W/prism_a4/in/s1; PT=$I/prompt_text.json; ST=$I/steer.json; TM=microsoft/TREL
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python "$@"); }
 freewait() { until [ "$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)" -ge $1 ]; do sleep 30; done; }
 LO="--cond tok --z $Z --lora_r 32 --lora_alpha 32 --lr 1e-4 --bs 4 --accum 2 --p_uncond 0.1 --ema 0.999 --gt_views $G/gtv --train_uids $G/lists/train_uids.txt --val_uids $G/lists/val_uids.txt --val_view 0 --save_best 1 --seed 1"
-CK=$G/ft/ft_best.pt
+CK=${CK:-$G/ft/ft_best.pt}; TAG=${TAG:-ft}
+F=/home/oem/jhj/fair_eval; V=$F/fair_eval; export FE_PY=$F/venv/bin/python FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender TORCH_HOME=$F/torch_home FE_WORKERS=${FE_WORKERS:-6}
+yawfix() {   # G-7과 같음 (토큰 = TOK1)
+  local O=$1 Y=$2; mkdir -p $Y; ls $O/*/*.glb > $Y/list.txt
+  if [ ! -f $Y/yawsel.json ]; then
+    $FE_BLENDER -b -t 4 -P $V/scripts/render.py -- --list $Y/list.txt --out_root $Y/render --res 512 --light 8000 --camera_dist 1.5 --fov 56 \
+      --views $(seq -s, 0 30 330 | sed 's/\([0-9]*\)/\1:30/g') --metallic0 2>&1 | grep -E "FAIL" | head -5
+    freewait 8000; mgpy $PR/trellis_tools.py yawsel --frames $Y/render --pred $TOK1 --out $Y --nview 12 | grep -E "YAWSEL_DONE|Error|없음"
+  fi
+  [ -f $Y/yawsel.json ] || { echo "yawsel 실패 $Y — 멈춤"; exit 1; }
+  $PY $PR/yaw_apply.py --glb $O --sel $Y/yawsel.json --out $Y/glb | grep -o "YAWAPPLY_DONE [0-9]*개"; }
 echo "=== G-27 $* 시작 $(date '+%m-%d %H:%M:%S') | 코드 $(cd $PR && git log -1 --format=%h) | 디스크 $(df -h $W | tail -1 | awk '{print $4" 남음"}')"
 for st in "$@"; do case $st in
 prep)
@@ -60,6 +71,19 @@ B)
   done
   mgpy $PR/g27_iou.py $G/B/iou.json $DR/annotations/core_test_list.txt $TGT/voxels --comp $G/in/s1_components.npz frz=$G/B/frz/ss/occ ft=$G/B/ft/ss/occ
   cd $W && tar cf $G/g27B.tar prism_g27/B/iou.json prism_g27/B/*/ss/occ && echo "TAR|$G/g27B.tar"
+  ;;
+B2)
+  for c in frz $TAG; do X=; [ $c != frz ] && X="--ss_ft $CK"; O=$G/B2/$c; E=g27B2_${c}_s1
+    wait_gpu_free g27B2; freewait 22000
+    [ $(ls $O/glb/*/*.glb 2>/dev/null | wc -l) -ge 104 ] || mgpy $PR/trellis_tools.py gen --pred $TOK1 --slat_text $PT --slat_steer $ST --text_model $TM $X --seed 42 --out $O/glb 2>&1 | grep -aE "GEN_DONE|형상 flow|Error|Traceback|없음"
+    echo "GEN104|$c|$(ls $O/glb/*/*.glb | wc -l)/104|$(date +%H:%M:%S)"
+    yawfix $O/glb $O/yaw
+    [ -f $V/out/$E/values.txt ] || bash $V/run_eval.sh $E $O/yaw/glb glb 0 > $F/logs/eval_$E.log 2>&1
+    echo "CV|$E | $(grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $V/out/$E/values.txt 2>/dev/null | tr -s ' \t\n' ' ') | $(date +%H:%M:%S)"
+    mgpy $PR/d1_clip.py --out $G/B2/clip --dirs $E=$V/out/$E/render_R2 2>&1 | grep -aE "CLIP_DONE|Error"
+    mkdir -p $G/B2/out; cp $V/out/$E/values.txt $G/B2/out/values_$c.txt; cp $V/out/$E/dist_perobj.csv $G/B2/out/dist_perobj_$c.csv; cp $O/yaw/yawsel.json $G/B2/out/yawsel_$c.json
+  done
+  (cd $V/out && tar cf $G/g27B2.tar g27B2_*_s1/render_R2/*/0.png g27B2_*_s1/values.txt) && (cd $W && tar rf $G/g27B2.tar prism_g27/B2/out prism_g27/B2/clip) && echo "TAR|$G/g27B2.tar"
   ;;
 *) echo "모르는 단계 $st"; exit 1;;
 esac; echo "STAGE_DONE|$st|$(date +%H:%M:%S)"; done
