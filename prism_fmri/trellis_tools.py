@@ -69,6 +69,8 @@ p.add_argument('--ss_noise', default='cuda', choices=['cuda', 'cpu'])   # ss (11
 p.add_argument('--z32', type=int, default=0)   # ss: 1이면 z를 fp16으로 줄이지 않고 그대로 저장 (V-4c, --pred 경로와 같은 점유를 얻으려고)
 p.add_argument('--seed_map', default='')   # 12-09 G-20s: {이름: seed} json — 그 물체는 이 seed로 시작(없는 이름은 --seed)
 p.add_argument('--occ_in', default='')   # 12-09 G-20s: <폴더>/<이름>.npy(packbits 64³ 점유, --save_occ 형식)가 있으면 1단계를 돌리지 않고 그 점유를 좌표로 써서 외형 단계만
+p.add_argument('--slat_dense_noise', type=int, default=0)   # 12-12 G-30: 1이면 외형 단계 noise를 물체 seed의 조밀한 noise [C, 64, 64, 64](CPU Generator)에서 칸 위치로 뽑음 → 좌표 종류가 달라도 같은 칸은 같은 noise (텍스트판 --slat_text 경로만)
+p.add_argument('--save_raw', type=int, default=0)   # 12-12 G-30: 1이면 to_glb 전 메시 디코더 출력 그대로(같은 z-up → y-up 회전만)를 <od>/<이름>_raw.ply로도 저장
 p.add_argument('--app_seed', type=int, default=-1)   # 12-09 G-20s: ≥ 0이면 1단계가 끝난 뒤 외형 단계 직전에 torch.manual_seed(app_seed) 후 1단계 크기 CPU noise [1, C, R³]를 한 번 뽑아 버림 → 외형 noise가 'seed = app_seed로 처음부터 돌린 생성'과 같은 무작위 수에서 시작
 p.add_argument('--ss_rng', type=int, default=0)   # gen --ss_z (11-25, V-4c): 1이면 seed 뒤에 형상 단계가 쓰는 CPU noise [1, 8, 16³]를 한 번 뽑아 버림 → 외형 단계 noise가 --pred 경로와 같은 무작위 수에서 시작
 p.add_argument('--img_sigma', type=float, default=3.0)   # V-18b op: blur = 가우시안 σ px, sharp = unsharp mask (같은 σ, 150 %) — 원본 1024² 프레임에서 (추정 기본값)
@@ -307,6 +309,13 @@ def generate(cond, cond2, z=None):
     if a.app_seed >= 0:   # G-20s
         torch.manual_seed(a.app_seed); _fm2 = pipe.models['sparse_structure_flow_model']; torch.randn(1, _fm2.in_channels, _fm2.resolution, _fm2.resolution, _fm2.resolution)
     if TP is not None:
+        if a.slat_dense_noise:   # G-30: TRELLIS sample_slat과 같은 식, noise만 조밀 noise에서 칸 위치로
+            from trellis.modules import sparse as _sp
+            _fmS = TP.models['slat_flow_model']; _g = torch.Generator().manual_seed(SEEDMAP.get(CUR['name'], a.seed))
+            _D = torch.randn(_fmS.in_channels, 64, 64, 64, generator=_g); _cc = coords[:, 1:].long().cpu()
+            _nz = _sp.SparseTensor(feats=_D[:, _cc[:, 0], _cc[:, 1], _cc[:, 2]].T.contiguous().to(TP.device), coords=coords)
+            _s = TP.slat_sampler.sample(_fmS, _nz, **(mix_cond(CUR['name']) or TP.get_cond([cond2])), **TP.slat_sampler_params, verbose=False).samples
+            return pipe.decode_slat(_s * torch.tensor(TP.slat_normalization['std'])[None].to(_s.device) + torch.tensor(TP.slat_normalization['mean'])[None].to(_s.device), ['mesh', 'gaussian'])
         slat = TP.sample_slat(mix_cond(CUR['name']) or TP.get_cond([cond2]), coords)   # cond2 = 문장 (A-7 --slat_mix면 두 문장 임베딩 보간)
     elif a.slat_pred and a.slat_t0 < 1:
         slat = sdedit(pipe.sample_slat(cond, coords), cond2, a.slat_t0)
@@ -449,6 +458,9 @@ else:
             if CUR.get('guide'): json.dump(CUR['guide'], open(f'{od}/guide.json', 'w')); CUR['guide'] = None
             print(f'[gen {i + 1}/{len(files)}] {name} {time.time() - t1:.1f}s (1단계만)', flush=True); continue
         os.makedirs(od, exist_ok=True)
+        if a.save_raw:   # G-30: 원시 메시 (to_glb 전, 같은 z-up → y-up 회전만)
+            import trimesh as _tm; _m = outs['mesh'][0]
+            _tm.Trimesh(_m.vertices.cpu().numpy() @ np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]]), _m.faces.cpu().numpy(), process=False).export(f'{od}/{name}_raw.ply')
         glb = postprocessing_utils.to_glb(outs['gaussian'][0], outs['mesh'][0], simplify=0.95, texture_size=1024, verbose=False)
         glb.export(f'{od}/{name}.glb')
         if a.snap:   # 12-07 Q-1: TRELLIS 자체 Gaussian 렌더(텍스처 있음) — 방위 a.snap(도) · 고도 a.snap_el · 거리 a.snap_r · FOV a.snap_fov → <od>/{0,1,…}.png (흰 배경), 방향 보정 없음
