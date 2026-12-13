@@ -1,6 +1,6 @@
 #!/bin/bash
 # G-33 5090 몫 (12-13 총괄 인계, 사용자 16:59 "5090 비어있으면 거기도 피험자 나눠서 돌려") — run_g33_4090.sh(8596b60)를 5090 경로 · CPU 몫으로만 바꿈. 피험자 7 · 8, GPU 0
-#  바뀐 것: z_off = 4090 prism_g31/z_off 복사본($W/prism_g33/z_off) · 나눔 목록 = 4090 prism_g28/lists 복사본 · P-10 = $W/ckpt4090/p10(md5 같음) · 문장 · 조향 = $W/prism_s3/s<k>(md5 같음) · CPU 6-11,18-23
+#  바뀐 것: z_off = 4090 prism_g31/z_off 복사본($W/prism_g33/z_off) · 나눔 목록 = 4090 prism_g28/lists 복사본 · P-10 = $W/ckpt4090/p10/model_final_5090.pt(가중치 같음, enc_paths만 5090 경로) · 문장 · 조향 = $W/prism_s3/s<k>(md5 같음) · CPU 6-11,18-23
 # 원래 머리말: G-33 (12-13 총괄 인계, 사용자 확인 16:00 "4090 기준으로 나머지 피험자 다 돌려줘"): 찢어짐 없는 LoRA(G-31 공식 방식 정답)를 피험자별로 학습 + test 104 끝까지 생성
 #  한 GPU 체인이 피험자 여러 명을 차례로 (GPU 0: 6 → 3 → 7, GPU 3: 2 → 5 → 8). 피험자마다:
 #   ① 조건 토큰(g33_feat.py, P-10 얼림 — g28_feat.py와 같은 계산): 학습 1,300은 체인 몫 칸(slot_<SLOT>/train, 다음 피험자가 덮어씀 — 디스크), test 104는 s<k>/test
@@ -33,7 +33,7 @@ for k in $SUBJ; do
   [ -f $I/prompt_text.json ] && [ -f $I/steer.json ] || { echo "문장 · 조향 없음 s$k — 멈춤"; exit 1; }
   # ① 조건 토큰
   yieldq; diskok 5; gpufree; touch $S/feat_start; echo "FEAT시작|s$k|$(ts)"
-  (cd $W/MinD-3D && $CPU $PY $PR/g33_feat.py $W/ckpt4090/p10/model_final.pt $DR $W/MinD-3D $SUB $TRN $S/test 2>&1 | grep -aE "G33_FEAT|Error|Traceback")
+  (cd $W/MinD-3D && $CPU $PY $PR/g33_feat.py $W/ckpt4090/p10/model_final_5090.pt $DR $W/MinD-3D $SUB $TRN $S/test 2>&1 | grep -aE "G33_FEAT|Error|Traceback")
   ntr=$(find $TRN/tokens -name '*.npy' -newer $S/feat_start | wc -l); nte=$(find $S/test/tokens -name '*.npy' -newer $S/feat_start | wc -l)
   echo "FEAT|s$k|학습 새로 쓴 것 $ntr / 칸 전체 $(ls $TRN/tokens | wc -l) · test $nte|$(ts)"
   [ $ntr = 1300 ] && [ $(ls $TRN/tokens | wc -l) = 1300 ] && [ $nte = 104 ] || { echo "토큰 수 안 맞음 s$k — 멈춤"; exit 1; }
