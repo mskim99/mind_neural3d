@@ -54,7 +54,7 @@ import sys, glob, os, numpy as np
 from scipy import ndimage
 S = sys.argv[1]; r = {}
 for t in ('frz', 'lora'):
-    fs = sorted(glob.glob(f'{S}/ss_{t}/*/occ.npy')); c = [int(ndimage.label(np.load(f).astype(bool), np.ones((3, 3, 3)))[1]) for f in fs]; r[t] = (len(fs), float(np.mean(c)))
+    fs = sorted(glob.glob(f'{S}/ss_{t}/*/occ.npy')); c = [int(ndimage.label(np.unpackbits(np.load(f))[:64 ** 3].reshape(64, 64, 64).astype(bool), np.ones((3, 3, 3)))[1]) for f in fs]; r[t] = (len(fs), float(np.mean(c)))
 print(f"{r['frz'][0]} {r['frz'][1]:.3f} {r['lora'][0]} {r['lora'][1]:.3f}")
 P
 )
