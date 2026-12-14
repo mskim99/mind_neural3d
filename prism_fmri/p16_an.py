@@ -13,7 +13,8 @@ def where(r, c):   # (평가 이름, CLIP json, 1단계 폴더)
         t = 'lora' if c == r else 'frz'; return f'g33_s{r}_{t}', f'{W}/prism_g33/clip/g33_s{r}_{t}.json', f'{W}/prism_g33/s{r}/ss_{t}'
     if (r, c) == (1, 'frz'):
         return 'g27B2_frz_s1', f'{W}/prism_g27/B2/clip/g27B2_frz_s1.json', f'{W}/prism_p16/x1_frz/ss'
-    return f'p16_x{r}_{c}', f'{W}/prism_p16/clip/p16_x{r}_{c}.json', f'{W}/prism_p16/x{r}_{c}/ss'
+    b = 'b' if (r, c) == (6, 6) and os.path.exists(f'{V}/p16_x6_6b/values.txt') else ''   # 6:6 방향 보정 렌더 빠짐 → 다시 잰 것 (fix_p16_x66.sh)
+    return f'p16_x{r}_{c}{b}', f'{W}/prism_p16/clip/p16_x{r}_{c}{b}.json', f'{W}/prism_p16/x{r}_{c}/ss'
 def values(E):
     o = {}
     for l in open(f'{V}/{E}/values.txt', errors='ignore'):
