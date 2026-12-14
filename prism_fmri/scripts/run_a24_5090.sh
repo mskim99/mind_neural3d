@@ -11,6 +11,8 @@ F=/home/oem/jhj/fair_eval; V=$F/fair_eval; export FE_PY=$F/venv/bin/python FE_BL
 CPU="taskset -c 6-11,18-23 nice -n 10 ionice -c2 -n7"
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && $CPU python "$@"); }
 freewait() { until [ "$(nvidia-smi -i 0 --query-gpu=memory.free --format=csv,noheader,nounits)" -ge $1 ]; do sleep 30; done; }
+LK=/home/oem/jhj/MinD-3D++/gpu_heavy.lock   # 12-14: yawsel · CLIP · 진단 렌더는 잠금 없이 돌아 생성과 겹쳐 OOM(8:6) → 생성과 같은 잠금 파일로 줄 세움 (tex.py · gen은 자체 잠금)
+glk() { ( flock 9; "$@" ) 9>$LK; }
 ts() { date '+%m-%d %H:%M:%S'; }
 TAGS="none br brsh cx cxsh"
 echo "=== A-24 시작 $(ts) | 피험자 $SUBJ | 코드 $(cd $PR && git log -1 --format=%h)"
@@ -36,14 +38,14 @@ for k in $SUBJ; do
   if [ ! -f $Y/yawsel.json ]; then ls $T/raw/br/*/*.glb > $Y/list.txt
     $CPU $FE_BLENDER -b -t 4 -P $V/scripts/render.py -- --list $Y/list.txt --out_root $Y/render --res 512 --light 8000 --camera_dist 1.5 --fov 56 \
       --views $(seq -s, 0 30 330 | sed 's/\([0-9]*\)/\1:30/g') --metallic0 2>&1 | grep -E "FAIL" | head -5
-    wait_gpu_free a24yaw; freewait 8000; mgpy $PR/trellis_tools.py yawsel --frames $Y/render --pred $TK --out $Y --nview 12 | grep -E "YAWSEL_DONE|Error|없음"; fi
+    for try in 1 2 3; do wait_gpu_free a24yaw; freewait 8000; glk mgpy $PR/trellis_tools.py yawsel --frames $Y/render --pred $TK --out $Y --nview 12 | grep -E "YAWSEL_DONE|Error|없음"; [ -f $Y/yawsel.json ] && break; sleep 120; done; fi
   [ -f $Y/yawsel.json ] || { echo "yawsel 실패 s$k — 멈춤"; exit 1; }
   for s in $TAGS; do E=a24_s${k}_$s
     [ $(ls $T/yawg_$s/*/*.glb 2>/dev/null | wc -l) = 104 ] || $CPU $PY $PR/yaw_apply.py --glb $T/raw/$s --sel $Y/yawsel.json --out $T/yawg_$s | grep -o "YAWAPPLY_DONE [0-9]*개"
     wait_gpu_free $E; freewait 8000; [ -f $V/out/$E/values.txt ] || $CPU bash $V/run_eval.sh $E $T/yawg_$s glb 0 > $F/logs/eval_$E.log 2>&1
     echo "CV|$E | $(grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $V/out/$E/values.txt 2>/dev/null | tr -s ' \t\n' ' ') | $(ts)"
-    freewait 6000; mgpy $PR/d1_clip.py --out $T/clip --dirs $s=$V/out/$E/render_R2 2>&1 | grep -aE "CLIP_DONE|Error" | tail -1
-    [ "$(ls $T/diag/$s/*/5.png 2>/dev/null | wc -l)" -ge 104 ] || mgpy $PR/v8_diag_render.py --glb $T/yawg_$s --out $T/diag/$s 2>&1 | grep -aE "DONE|Error"
+    freewait 6000; glk mgpy $PR/d1_clip.py --out $T/clip --dirs $s=$V/out/$E/render_R2 2>&1 | grep -aE "CLIP_DONE|Error" | tail -1
+    [ "$(ls $T/diag/$s/*/5.png 2>/dev/null | wc -l)" -ge 104 ] || glk mgpy $PR/v8_diag_render.py --glb $T/yawg_$s --out $T/diag/$s 2>&1 | grep -aE "DONE|Error"
     cp $V/out/$E/values.txt $T/out/values_$s.txt; cp $V/out/$E/dist_perobj.csv $T/out/dist_perobj_$s.csv; echo "OUT|$E|$(ts)"
   done
   $CPU $PY $PR/v8_react_feat.py --diag $T/diag --sets $(echo $TAGS | tr ' ' ,) --out $T/react --workers 6 2>&1 | grep -aE "DONE|Error" | tail -1
