@@ -20,7 +20,12 @@ for cell in $CELLS; do
   r=${cell%:*}; c=${cell#*:}; X=$G/x${r}_$c; I=$W/prism_s3/s$r; T=$(tok $r); mkdir -p $X
   [ -f $I/prompt_text.json ] && [ -d $T ] || { echo "입력 없음 $cell ($I · $T) — 멈춤"; exit 1; }
   FT=""; [ $c != frz ] && { FT=$(lora $c); [ -f $FT ] || { echo "LoRA 없음 $c — 멈춤"; exit 1; }; }
-  if [ "$MODE" = gen ]; then
+  if [ "$MODE" = ss ]; then   # 받은 GLB 칸(대각 · 얼린 원본): 덩어리 수용 1단계만 5090에서
+    [ $(ls $X/ss/*/occ.npy 2>/dev/null | wc -l) = 104 ] && { echo "SKIP|$cell|1단계 끝나 있음"; continue; }
+    wait_gpu_free p16ss
+    mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $T ${FT:+--ss_ft $FT} --ss_only 1 --seed 42 --out $X/ss 2>&1 | grep -aE "GEN_DONE|빈 형상|Error|Traceback" | cut -c1-200
+    echo "$T | $FT | $I" > $X/inputs.txt; echo "SS|$cell|$(ls $X/ss/*/occ.npy | wc -l)|$(ts)"
+  elif [ "$MODE" = gen ]; then
     [ -f $X/GEN.done ] && { echo "SKIP|$cell|생성 끝나 있음"; continue; }
     wait_gpu_free p16gen
     mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $T --slat_text $I/prompt_text.json --slat_steer $I/steer.json --text_model $TM ${FT:+--ss_ft $FT} \
