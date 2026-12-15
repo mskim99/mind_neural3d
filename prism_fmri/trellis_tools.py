@@ -40,6 +40,7 @@ p.add_argument('--slat_mix', default='')   # 12-03 A-7 (받은 문서 Appearance
 p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D식 속도 차이 조향, --slat_text와 같이): {이름: {"plus": 문장, "minus": 문장, "alpha": α}}
 p.add_argument('--film', default='')   # 11-30 B-0: FiLM 주입 체크포인트(b0/b0_train.py best.pt), --slat_text와 같이. 텍스트판 SLat flow 블록마다 h(1 + γ) + β
 p.add_argument('--film_z', default='')   # 11-30 B-0: {이름: [PC1, PC2]} json (없는 이름은 주입 없음)
+p.add_argument('--slat_ft', default='')   # 12-15 A03: 외형 flow(slat_flow_model, image-large 2단계)에 LoRA 합친 가중치(a03_slat_train.py ft_*.pt, 키 fm.blocks.N.cross_attn.to_q · to_kv) 덮어씀. 기본 = 원래 가중치
 p.add_argument('--ss_ft', default='')   # 12-01 G-1b: 형상 flow(sparse_structure_flow_model)에 미세조정 가중치(v4_train.py ft_*.pt, cross-attention + norm2) 덮어씀. 기본 = 원래 가중치
 p.add_argument('--ss_thr', type=float, default=0.0)   # 12-02 G-5: 1단계 구조 디코더 점유 문턱 (logit > 문턱, 기본 0 = TRELLIS 그대로). gen(--pred 경로) · ss · ssdec · gen --ss_z에 적용
 p.add_argument('--ss_cfg', type=float, default=None)   # 12-02 G-5: 1단계(형상 flow) CFG 세기 덮어쓰기 (기본 None = pipeline.json 값 그대로 5.0, 구간 · step은 그대로)
@@ -122,6 +123,16 @@ if a.ss_ft:   # G-1b: 키 'fm.blocks.N....'(v4_train Flow 래퍼) → 'blocks.N.
     _d0 = sum(float((_sd[k].float().cpu() - v.float()).abs().mean()) for k, v in _hit.items()) / len(_hit)
     _fm.load_state_dict(_hit, strict=False)
     print('형상 flow 미세조정', a.ss_ft, '| 섞기', a.ss_ft_mix, '| 바꾼 키', len(_hit), '/', len(_sd), '| 예:', sorted(_hit)[:2], '| 원래와 평균 차', round(_d0, 6), flush=True)
+if a.slat_ft:   # 12-15 A03: --ss_ft와 같은 방식, 외형 flow에
+    _fs = pipe.models['slat_flow_model']; _sd2 = _fs.state_dict(); _ft2 = torch.load(a.slat_ft, map_location='cpu'); _hit2 = {}
+    for _k, _v in _ft2.items():
+        _kk = _k[3:] if _k.startswith('fm.') else _k
+        assert _kk in _sd2 and _sd2[_kk].shape == _v.shape, f'외형 flow에 없는 키 / 모양 다름: {_k}'
+        _hit2[_kk] = _v.to(_sd2[_kk].dtype)
+    assert _hit2, '외형 미세조정 키가 하나도 안 맞음'
+    _d2 = sum(float((_sd2[k].float().cpu() - v.float()).abs().mean()) for k, v in _hit2.items()) / len(_hit2)
+    _fs.load_state_dict(_hit2, strict=False)
+    print('외형 flow 미세조정', a.slat_ft, '| 바꾼 키', len(_hit2), '/', len(_sd2), '| 원래와 평균 차', round(_d2, 6), flush=True)
 if a.ss_guide != 'ft':   # G-6: 형상 sampler(guidance 구간 mixin)의 _inference_model만 바꿈 — 구간 밖은 지금처럼 v조건(미세조정)
     assert a.ss_ft, '--ss_guide는 --ss_ft와 같이'
     from trellis.pipelines.samplers.flow_euler import FlowEulerSampler
