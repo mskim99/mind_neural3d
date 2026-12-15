@@ -17,6 +17,7 @@ p.add_argument('--lr', type=float, default=1e-4); p.add_argument('--bs', type=in
 p.add_argument('--ema', type=float, default=0.999); p.add_argument('--p_drop_txt', type=float, default=0.1); p.add_argument('--p_drop_tok', type=float, default=0.1); p.add_argument('--seed', type=int, default=1)
 p.add_argument('--val_every', type=int, default=500); p.add_argument('--grad_ckpt', type=int, default=1); p.add_argument('--shuffle_in_cat', type=int, default=-1)
 p.add_argument('--check', type=int, default=0)
+p.add_argument('--overfit', type=int, default=0)   # > 0: 학습 물체 앞 N개만, 물체마다 고정 t · 노이즈, 조건 버림 0 → 검증 = 같은 물체 · 같은 t · 노이즈 (과적합 시험, 총괄 15:24)
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True)
 sys.path.insert(0, a.trellis_repo); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers'); os.environ.setdefault('SPARSE_ATTN_BACKEND', 'xformers')
@@ -61,6 +62,7 @@ def swap_ema():
 TL = [l.strip() for l in open(a.train_list) if l.strip()]; VL = [l.strip() for l in open(a.val_list) if l.strip()]
 ok = lambda u: os.path.exists(f'{a.z}/{u}.npz') and os.path.exists(f'{a.tok}/tokens/{u}.npy')
 TR = [u for u in TL if ok(u)]; VA = [u for u in VL if ok(u)]
+if a.overfit: TR = TR[:a.overfit]; VA = list(TR); a.p_drop_txt = a.p_drop_tok = 0.0; a.bs = min(a.bs, len(TR))
 print(f'[lists] 학습 {len(TR)} / 목록 {len(TL)} · 검증 {len(VA)} / 목록 {len(VL)}', flush=True)
 CM = {}
 if a.shuffle_in_cat >= 0:
@@ -112,6 +114,17 @@ if a.check:
     R['val_txt'] = val_loss('gt', False); R['val_txt_adapter0'] = val_loss('gt', True); R['val_null'] = val_loss('null', False)
     print('[check]', json.dumps(R), flush=True); json.dump(R, open(f'{a.out}/check.json', 'w'), indent=1); sys.exit(0)
 
+import hashlib
+def frozen_sig():
+    h = hashlib.md5(); s_ = 0.0
+    for n_, q in fm.named_parameters():
+        if n_.startswith('_adp') or any(q is r for _, r in TP): continue
+        h.update(q.detach().float().cpu().numpy().tobytes()); s_ += float(q.detach().abs().sum())
+    return h.hexdigest()[:12], s_
+SIG0 = frozen_sig()
+_n_fm_trainable = sum(q.requires_grad for q in fm.parameters()); _opt_n = sum(q.numel() for g in opt.param_groups for q in g['params'])
+_drop = [m.__class__.__name__ for m in fm.modules() if isinstance(m, (nn.Dropout,)) and m.p > 0]
+print(f'[state] 얼린 가중치 해시 {SIG0[0]} · 절댓값 합 {SIG0[1]:.4f} · 원래 모델 requires_grad 켜진 텐서 {_n_fm_trainable} · 옵티마이저 원소 {_opt_n} (어댑터 {sum(q.numel() for _, q in TP)}) · 드롭아웃 p>0 {len(_drop)} · autocast bf16 · grad scaler 없음 · t ~ sigmoid(N(1,1)) · ε ~ N(0,1) (TRELLIS SparseFlowMatching 기본 logitNormal(1,1)과 같음)', flush=True)
 def save(tag): torch.save({**AD.state(), 'args': vars(a)}, f'{a.out}/adapter_{tag}.pt')
 print(f'[train] 어댑터 학습 파라미터 {sum(q.numel() for _, q in TP) / 1e6:.1f}M · bs {a.bs} × 누적 {a.accum} · step {a.steps} · lr {a.lr} · EMA {a.ema} · 버림 문장 {a.p_drop_txt} fMRI {a.p_drop_tok} · 범주 섞기 {a.shuffle_in_cat}', flush=True)
 log = open(f'{a.out}/train_log.csv', 'w'); log.write('step,loss,sec_per_step,val_online,val_ema,max_mem_gb\n')
@@ -125,7 +138,11 @@ for step in range(1, a.steps + 1):
         co, x0, ct, ck = batch(us, [CM.get(u, u) for u in us])
         dt_ = torch.rand(len(us), device=dev) < a.p_drop_txt; ct[dt_] = NULL.to(dev)
         dk_ = torch.rand(len(us), device=dev) < a.p_drop_tok; ck[dk_] = 0
-        t = torch.sigmoid(torch.randn(len(us), device=dev) + 1.0); e = torch.randn_like(x0)
+        if a.overfit:   # 검증과 같은 물체별 고정 t · 노이즈 (val_loss와 같은 시드)
+            t = torch.tensor([VT[u] for u in us], device=dev)
+            e = torch.cat([torch.randn(len(lat(u)[0]), x0.shape[1], generator=torch.Generator(device=dev).manual_seed(1000 + VA.index(u)), device=dev) for u in us])
+        else:
+            t = torch.sigmoid(torch.randn(len(us), device=dev) + 1.0); e = torch.randn_like(x0)
         loss = step_loss(co, x0, ct, ck, t, e); (loss / a.accum).backward(); run.append(loss.item())
     torch.nn.utils.clip_grad_norm_([q for _, q in TP], 1.0); opt.step()
     with torch.no_grad():
@@ -139,4 +156,5 @@ for step in range(1, a.steps + 1):
         if isv and ve < BEST['val']:
             swap_ema(); save('best'); swap_ema(); BEST = {'step': step, 'val': ve}; json.dump(BEST, open(f'{a.out}/best.json', 'w')); print(f'최저 검증 갱신 step {step} {ve:.5f}', flush=True)
 swap_ema(); save(str(a.steps)); swap_ema()
+SIG1 = frozen_sig(); print(f'[state] 학습 뒤 얼린 가중치 해시 {SIG1[0]} · 절댓값 합 {SIG1[1]:.4f} · 같음 {SIG0 == SIG1}', flush=True)
 print('A05_TRAIN_DONE', json.dumps(BEST), flush=True)
