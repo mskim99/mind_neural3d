@@ -41,6 +41,8 @@ p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D�
 p.add_argument('--film', default='')   # 11-30 B-0: FiLM 주입 체크포인트(b0/b0_train.py best.pt), --slat_text와 같이. 텍스트판 SLat flow 블록마다 h(1 + γ) + β
 p.add_argument('--film_z', default='')   # 11-30 B-0: {이름: [PC1, PC2]} json (없는 이름은 주입 없음)
 p.add_argument('--slat_ft', default='')   # 12-15 A03: 외형 flow(slat_flow_model, image-large 2단계)에 LoRA 합친 가중치(a03_slat_train.py ft_*.pt, 키 fm.blocks.N.cross_attn.to_q · to_kv) 덮어씀. 기본 = 원래 가중치
+p.add_argument('--slat_adapter', default='')   # 12-15 A05: 텍스트판 2단계 외형 어댑터(a05_adapter.IPAdapter, a05_train.py adapter_*.pt) — fMRI 토큰을 분리 cross-attention으로 더함. --slat_text와 같이
+p.add_argument('--adapter_tok', default='')   # A05: 어댑터에 넣을 fMRI 토큰 폴더 (기본 = --pred)
 p.add_argument('--ss_ft', default='')   # 12-01 G-1b: 형상 flow(sparse_structure_flow_model)에 미세조정 가중치(v4_train.py ft_*.pt, cross-attention + norm2) 덮어씀. 기본 = 원래 가중치
 p.add_argument('--ss_thr', type=float, default=0.0)   # 12-02 G-5: 1단계 구조 디코더 점유 문턱 (logit > 문턱, 기본 0 = TRELLIS 그대로). gen(--pred 경로) · ss · ssdec · gen --ss_z에 적용
 p.add_argument('--ss_cfg', type=float, default=None)   # 12-02 G-5: 1단계(형상 flow) CFG 세기 덮어쓰기 (기본 None = pipeline.json 값 그대로 5.0, 구간 · step은 그대로)
@@ -151,12 +153,16 @@ if a.ss_cfg is not None:   # G-5: 형상 단계 CFG 세기만 바꿈
 for f in ('preprocess_image', 'get_cond', 'sample_sparse_structure', 'sample_slat', 'decode_slat'):
     assert hasattr(pipe, f), f'TRELLIS API에 {f} 없음'
 print('기본 sampler', pipe.sparse_structure_sampler_params, pipe.slat_sampler_params, type(pipe.slat_sampler).__name__, flush=True)
-TP, PROMPT = None, {}
+TP, PROMPT, ADP = None, {}, None
 if a.slat_text:
     import json
     from trellis.pipelines import TrellisTextTo3DPipeline
     PROMPT = json.load(open(a.slat_text, encoding='utf-8'))
     TP = TrellisTextTo3DPipeline.from_pretrained(a.text_model); TP.cuda()
+    if a.slat_adapter:   # A05: 어댑터를 텍스트판 외형 flow에 붙임 (CFG 조건 · 빈 조건 · 조향 모든 호출에 같은 물체 토큰)
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from a05_adapter import IPAdapter
+        _ask = torch.load(a.slat_adapter, map_location='cpu'); ADP = IPAdapter(TP.models['slat_flow_model']).load(_ask).cuda().attach(); ADP.eval()
+        print('A05 외형 어댑터', a.slat_adapter, '| 블록', len(ADP.blocks), '| lr', _ask.get('args', {}).get('lr'), '| 섞기', _ask.get('args', {}).get('shuffle_in_cat'), '| 토큰', a.adapter_tok or a.pred, flush=True)
     same = {k: bool(np.allclose(np.array(pipe.slat_normalization[k]), np.array(TP.slat_normalization[k]))) for k in ('mean', 'std')}
     dec = {k: bool(all(torch.equal(x, y) for x, y in zip(pipe.models[k].state_dict().values(), TP.models[k].state_dict().values()))) for k in pipe.models if k.startswith('slat_decoder') and k in TP.models}
     print('텍스트판', a.text_model, '| SLat 정규화 같음', same, '| 디코더 같음', dec, '| sampler', TP.slat_sampler_params, '| 문장', len(PROMPT), flush=True)
@@ -321,6 +327,7 @@ def generate(cond, cond2, z=None):
     if a.app_seed >= 0:   # G-20s
         torch.manual_seed(a.app_seed); _fm2 = pipe.models['sparse_structure_flow_model']; torch.randn(1, _fm2.in_channels, _fm2.resolution, _fm2.resolution, _fm2.resolution)
     if TP is not None:
+        if a.slat_adapter: ADP.set_ctx(torch.from_numpy(np.load(f"{a.adapter_tok or a.pred}/{CUR['name']}.npy")).float().cuda().reshape(1, -1, 1024))   # A05
         slat = TP.sample_slat(mix_cond(CUR['name']) or TP.get_cond([cond2]), coords)   # cond2 = 문장 (A-7 --slat_mix면 두 문장 임베딩 보간)
     elif a.slat_pred and a.slat_t0 < 1:
         slat = sdedit(pipe.sample_slat(cond, coords), cond2, a.slat_t0)
