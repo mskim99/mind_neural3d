@@ -6,6 +6,7 @@
 #    img  = ⓑ 그림판 2단계 + fMRI 토큰, LoRA 없음 (--slat_text 없음 → 2단계도 --pred 토큰)
 #    sh   = ⓒ 그림판 2단계 + 범주 안 섞기 LoRA (--slat_ft $A/ft_sh/ft_best.pt)
 #    app  = ⓓ 그림판 2단계 + 외형 LoRA (--slat_ft $A/ft_app/ft_best.pt)
+#  12-15: SH_FT · APP_FT로 가중치 경로 바꿈(4090 lr 1e-5 재학습), TAG로 출력 이름 구분
 # 사용: MODE=gen SETS="base img" SEEDS="42 43 44" nohup bash run_a03_5090.sh > $W/prism_a03/logs/gen_a.log 2>&1 < /dev/null & disown
 SD=$(cd "$(dirname "$0")" && pwd); source $SD/common.sh > /dev/null || exit 1
 export CUDA_VISIBLE_DEVICES=0
@@ -29,12 +30,13 @@ P
 fi
 if [ "$MODE" = gen ]; then
   for s in $SEEDS; do for set in $SETS; do
-    O=$A/gen/${set}_s$s; [ -f $O/GEN.done ] && { echo "SKIP|${set}_s$s"; continue; }
+    O=$A/gen/${set}${TAG}_s$s;   # 12-15: TAG(예 _lr1e-5)로 다른 가중치 세트 구분
+    [ -f $O/GEN.done ] && { echo "SKIP|${set}_s$s"; continue; }
     case $set in
       base) X="--slat_text $I/prompt_text.json --slat_steer $I/steer.json --text_model $TM";;
       img) X="";;
-      sh) X="--slat_ft $A/ft_sh/ft_best.pt"; [ -f $A/ft_sh/ft_best.pt ] || { echo "LoRA 없음 sh — 멈춤"; exit 1; };;
-      app) X="--slat_ft $A/ft_app/ft_best.pt"; [ -f $A/ft_app/ft_best.pt ] || { echo "LoRA 없음 app — 멈춤"; exit 1; };;
+      sh) F_=${SH_FT:-$A/ft_sh/ft_best.pt}; X="--slat_ft $F_"; [ -f $F_ ] || { echo "LoRA 없음 sh — 멈춤"; exit 1; };;
+      app) F_=${APP_FT:-$A/ft_app/ft_best.pt}; X="--slat_ft $F_"; [ -f $F_ ] || { echo "LoRA 없음 app — 멈춤"; exit 1; };;
     esac
     for try in 1 2 3 4 5; do wait_gpu_free a03gen
       mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $TOK --ss_ft $FT1 $X --seed $s --save_occ 1 --out $O 2>&1 | grep -aE "미세조정|GEN_DONE|빈 형상|Error|Traceback" | cut -c1-200
