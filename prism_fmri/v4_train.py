@@ -19,10 +19,9 @@
 import os, sys, glob, json, time, argparse
 import numpy as np
 p = argparse.ArgumentParser()
-p.add_argument('mode', choices=['encz', 'iouz', 'train', 'genz', 'tokapply', 'adapt'])
+p.add_argument('mode', choices=['encz', 'iouz', 'train', 'genz', 'tokapply'])
 p.add_argument('--tgt', default='/home/oem/jhj/MinD-3D++/data/shape_targets'); p.add_argument('--out', required=True)
 p.add_argument('--cond', default='tok', choices=['tok', 'tokv', 'mixed']); p.add_argument('--data', default=''); p.add_argument('--z', default='')   # 12-12 G-28: mixed = <data>/mixed/<uid>.npy (Mixed Features [6, 257, 1024] → [1542, 1024])
-p.add_argument('--adapter', type=int, default=0)   # 12-12 G-28: 1이면 조건 → LayerNorm → Linear(1024 → 1024, 항등 시작 · bias 0) → cross-attention, LoRA와 같이 학습(lr = --lr_new). 0 조건(조건 버림 · CFG neg)은 안 지남. 0 = 지금 동작
 p.add_argument('--ema', type=float, default=0.0)   # 12-12 G-28: > 0이면 학습 파라미터 EMA(이 감쇠). 검증 · 저장 ft_/lora_ = EMA, online_ = 그대로. 0 = 지금 동작
 p.add_argument('--train_list', default=''); p.add_argument('--val_list', default='')   # 12-12 G-28: uid 목록 파일로 학습 · 검증 물체를 정함 (--hold 대신). 비우면 지금 동작
 p.add_argument('--resume', default='')   # 12-12 G-28: state_<step>.pt에서 이어 학습 (online · EMA · optimizer · 최저 검증)
@@ -37,9 +36,7 @@ p.add_argument('--hold', type=float, default=0.0)   # 11-30 G-1: 학습 물체 �
 p.add_argument('--val_max', type=int, default=200); p.add_argument('--val_by_dir', type=int, default=0)   # 12-14 G01: 검증 쌍 최대 수(0 = 전부, 기본 200 = 지금 동작) · 1이면 --data 폴더(피험자)별 검증 손실도 <out>/val_subj.csv에
 p.add_argument('--val_every', type=int, default=250); p.add_argument('--grad_ckpt', type=int, default=0)   # 11-30 G-1: 블록 gradient checkpointing
 p.add_argument('--lora_r', type=int, default=0); p.add_argument('--lora_alpha', type=float, default=64.0)   # 12-07 G-7 ㉮: > 0이면 cross-attention Q · V 투영에만 LoRA(B = 0에서 시작, A = kaiming), 나머지(norm2 포함) 전부 고정. 저장은 합친 to_q · to_kv 가중치(trellis_tools --ss_ft 그대로) + lora_<step>.pt. 0 = 지금 동작
-p.add_argument('--mix_img', type=int, default=0)   # 12-07 G-7 ㉯: 1이면 묶음마다 절반(bs // 2)은 fMRI 토큰 ↔ GT, 나머지 절반은 따로 섞은 학습 물체의 자극 프레임 0 DINOv2 토큰(--img_tok) ↔ 그 GT. 이미지 쪽은 토큰 잡음 없음, 조건 버림은 같음. 0 = 지금 동작
 p.add_argument('--tokmod', type=int, default=0); p.add_argument('--tokmod_heads', type=int, default=8)   # 12-07 G-9: > 0이면 형상 단계 전부 고정, 조건 토큰 보정 모듈(Transformer 이 층 수 · 폭 1024 · head)만 학습(lr = --lr_new). 출력 = 입력 + 모듈(입력), 마지막 Linear 0 시작. 조건 버림(0 토큰)은 모듈을 안 지남
-p.add_argument('--img_tok', default='')   # 기본 <tgt>/dino (자극 프레임 0 DINOv2 = TRELLIS 원래 이미지 조건)
 p.add_argument('--trellis_repo', default='/home/oem/jhj/meshgen_tools/repo/third_party/TRELLIS')
 a = p.parse_args(); os.makedirs(a.out, exist_ok=True)
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers'); os.environ.setdefault('SPARSE_ATTN_BACKEND', 'xformers')
@@ -110,11 +107,6 @@ class TokMod(nn.Module):   # G-9: [B, 1374, 1024] → 입력 + out(LN(Transforme
         s.norm = nn.LayerNorm(d); s.out = nn.Linear(d, d); nn.init.zeros_(s.out.weight); nn.init.zeros_(s.out.bias)
     def forward(s, x): return x + s.out(s.norm(s.enc(x)))
 
-class InAdapter(nn.Module):   # G-28: 조건 → LN → Linear(항등 시작, bias 0)
-    def __init__(s, d=1024):
-        super().__init__(); s.norm = nn.LayerNorm(d); s.lin = nn.Linear(d, d); nn.init.eye_(s.lin.weight); nn.init.zeros_(s.lin.bias)
-    def forward(s, x): return s.lin(s.norm(x))
-
 class Flow(nn.Module):   # cond = [B, 1374 (+ 390), 1024] — tokv면 뒤 390개의 앞 768차원이 V (sampler의 neg_cond = 0이면 V도 0). G-28 mixed = [B, 1542, 1024]
     def __init__(s, fm, tokv):
         super().__init__(); s.fm = fm; s.tokv = tokv
@@ -124,9 +116,6 @@ class Flow(nn.Module):   # cond = [B, 1374 (+ 390), 1024] — tokv면 뒤 390개
         if getattr(s, 'tm', None) is not None:   # G-9: 0 토큰(조건 버림 · CFG neg)은 그대로, 나머지만 보정
             k = cond.flatten(1).abs().sum(-1) > 0
             if k.any(): cond = cond.clone(); cond[k] = s.tm(cond[k]).to(cond.dtype)
-        if getattr(s, 'inad', None) is not None:   # G-28: 0 조건(조건 버림 · CFG neg)은 그대로 0, 나머지만 입력 맞춤 층
-            k = cond.flatten(1).abs().sum(-1) > 0
-            if k.any(): cond = cond.clone(); cond[k] = s.inad(cond[k]).to(cond.dtype)
         if s.tokv:
             v = cond[:, NT:, :DV]
             for b in s.fm.blocks: b.v = v
@@ -139,9 +128,8 @@ def build(tokv, lora_r=0):
         for b in fm.blocks: b.cross_attn.to_q = LoRALin(b.cross_attn.to_q, lora_r, a.lora_alpha, 'q'); b.cross_attn.to_kv = LoRALin(b.cross_attn.to_kv, lora_r, a.lora_alpha, 'v')
     m = Flow(fm, tokv)
     if a.tokmod > 0: assert not tokv and lora_r == 0; m.tm = TokMod(a.tokmod, heads=a.tokmod_heads)   # G-9
-    if a.adapter: assert not tokv and lora_r > 0 and a.tokmod == 0; m.inad = InAdapter()   # G-28
     m = m.to(dev)
-    for n_, q in m.named_parameters(): q.requires_grad = n_.startswith('tm.') if a.tokmod > 0 else ('lora_' in n_ or n_.startswith('inad.')) if lora_r > 0 else ('cross_attn' in n_ or 'norm2' in n_ or '.ad.' in n_)
+    for n_, q in m.named_parameters(): q.requires_grad = n_.startswith('tm.') if a.tokmod > 0 else ('lora_' in n_) if lora_r > 0 else ('cross_attn' in n_ or 'norm2' in n_ or '.ad.' in n_)
     return m
 
 def save_ft(m, path):   # 학습한 파라미터만. LoRA면 합친 to_q · to_kv 가중치(원래 키 이름)로 + 옆에 lora_<step>.pt
@@ -187,10 +175,6 @@ if a.mode == 'train':
             q = [us[i] for i in rg.permutation(len(us))]; ZM.update({q[i]: q[(i + 1) % len(q)] for i in range(len(q))})
         assert all(k != v for k, v in ZM.items()) and all(cat[k] == cat[v] for k, v in ZM.items())
         json.dump(ZM, open(f'{a.out}/shuffle_map.json', 'w')); print(f'[shuffle] 범주 안 뒤섞기 seed {a.shuffle_in_cat} · 물체 {len(ZM)} · 범주 {len(byc)} (학습 쌍만, 검증은 진짜 짝)', flush=True)
-    IMG = []
-    if a.mix_img:   # G-7 ㉯: 이미지 쪽 학습 물체 = fMRI 학습 쌍에 나오는 물체(검증 물체 뺀 뒤), 물체마다 한 번
-        it = a.img_tok or f'{a.tgt}/dino'; IMG = sorted({u for _, u in items if os.path.exists(f'{it}/{u}.npy')}); assert IMG, '이미지 토큰 없음'
-        assert a.bs >= 2 and a.shuffle_in_cat < 0 and not tokv
     m = build(tokv, a.lora_r); m.train()
     if a.grad_ckpt:
         import torch.utils.checkpoint as _ck
@@ -208,7 +192,7 @@ if a.mode == 'train':
                 L.append(F.mse_loss(pr.float(), (1 - 1e-5) * e - x0).item()); LD.setdefault(d, []).append(L[-1])
         VD.clear(); VD.update({d: float(np.mean(v)) for d, v in LD.items()})
         m.train(); return float(np.mean(L))
-    isnew = lambda n_: '.ad.' in n_ or n_.startswith('tm.') or n_.startswith('inad.')   # G-9 · G-28 모듈도 새 모듈 → --lr_new
+    isnew = lambda n_: '.ad.' in n_ or n_.startswith('tm.')   # G-9 모듈도 새 모듈 → --lr_new
     new = [q for n_, q in m.named_parameters() if q.requires_grad and isnew(n_)]; old = [q for n_, q in m.named_parameters() if q.requires_grad and not isnew(n_)]
     fsum = lambda: float(sum(q.detach().double().abs().sum() for n_, q in m.fm.named_parameters()))   # G-9: 형상 단계 가중치가 안 바뀌었는지
     fs0 = fsum() if a.tokmod > 0 else 0.0
@@ -236,12 +220,12 @@ if a.mode == 'train':
         if EMA is not None: swap_ema()
         save_ft(m, f'{a.out}/ft_{tag}.pt')
         if EMA is not None: swap_ema()
-    print(f'[train] cond {a.cond} | LoRA r {a.lora_r} α {a.lora_alpha} | 원래 조건 섞기 {a.mix_img} (이미지 물체 {len(IMG)}) | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}' + (f' | 입력 맞춤 층 {a.adapter} · EMA {a.ema}' if (a.adapter or a.ema) else ''), flush=True)
+    print(f'[train] cond {a.cond} | LoRA r {a.lora_r} α {a.lora_alpha} | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}' + (f' | 입력 맞춤 층 {a.adapter} · EMA {a.ema}' if (a.adapter or a.ema) else ''), flush=True)
     SAVE = {int(x) for x in a.save.split(',') if x}; log = open(f'{a.out}/train_log.csv', 'a')
     if not a.resume: log.write('step,loss,gate_mean_abs,sec_per_step,val_loss,max_mem_gb' + (',val_ema' if EMA is not None else '') + '\n')
     if not a.resume: v0 = val_loss(); print(f'[val] step 0 {v0:.4f}', flush=True); log.write(f'0,,,,{v0:.5f},' + (f',{v0:.5f}' if EMA is not None else '') + '\n')
     perm, pi, t0, run = np.random.permutation(len(items)), 0, time.time(), []
-    ip, ii = (np.random.permutation(len(IMG)), 0) if IMG else (None, 0); nf = a.bs // 2 if IMG else a.bs
+    nf = a.bs
     for step in range(step0, a.steps + 1):
       opt.zero_grad(set_to_none=True)
       for _acc in range(a.accum):
@@ -249,11 +233,6 @@ if a.mode == 'train':
         bt = [items[k] for k in perm[pi:pi + nf]]; pi += nf
         c = torch.stack([load_cond(d, u, tokv) for d, u in bt]).to(dev); x0 = torch.stack([torch.from_numpy(np.load(f'{a.z}/{ZM.get(u, u)}.npy')) for d, u in bt]).float().to(dev)
         if a.tok_noise > 0: tk = c[:, :NT]; c[:, :NT] = tk + torch.randn_like(tk) * (a.tok_noise * tk.norm(dim=-1, keepdim=True) / 32.0)   # G-28: 0이면 안 건드림 (종전에도 0이면 그대로)
-        if IMG:   # G-7 ㉯: 뒤 절반 = 자극 프레임 0 이미지 토큰 ↔ GT (잡음 없음)
-            if ii + (a.bs - nf) > len(ip): ip, ii = np.random.permutation(len(IMG)), 0
-            ub = [IMG[k] for k in ip[ii:ii + a.bs - nf]]; ii += a.bs - nf; it = a.img_tok or f'{a.tgt}/dino'
-            c = torch.cat([c, torch.stack([torch.from_numpy(np.load(f'{it}/{u}.npy').astype(np.float32)) for u in ub]).to(dev)], 0)
-            x0 = torch.cat([x0, torch.stack([torch.from_numpy(np.load(f'{a.z}/{u}.npy')) for u in ub]).float().to(dev)], 0); bt = bt + [(None, u) for u in ub]
         drop = torch.rand(len(bt), device=dev) < a.p_uncond; c[drop] = 0
         t = torch.sigmoid(torch.randn(len(bt), device=dev) + 1.0); e = torch.randn_like(x0); tt = t.view(-1, 1, 1, 1, 1)
         xt = (1 - tt) * x0 + (1e-5 + (1 - 1e-5) * tt) * e
@@ -290,15 +269,6 @@ if a.mode == 'tokapply':   # G-9: 학습한 보정 모듈로 토큰 바꿈 → <
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16): o = tm(c).float()
         R.append(float((o - c).norm() / c.norm())); np.save(f'{a.out}/tokens/{u}.npy', o[0].half().cpu().numpy())
     print(f'TOKAPPLY_DONE {len(U)}개 · {a.ckpt} · 토큰 상대 변화 평균 {np.mean(R):.4f} · 최대 {np.max(R):.4f}', flush=True); sys.exit()
-
-if a.mode == 'adapt':   # G-28: 학습한 입력 맞춤 층(lora_<tag>.pt 안 inad.*)을 Mixed Features에 미리 씌움 → <out>/<uid>.npy [1542, 1024] fp16 (학습과 같은 bf16 계산). 이후 trellis_tools.py gen --pred <out> --ss_ft ft_<tag>.pt (neg = 0 조건, 학습 때 조건 버림과 같음)
-    sd = torch.load(a.ckpt, map_location='cpu'); ad = InAdapter(); ad.load_state_dict({k[5:]: v for k, v in sd.items() if k.startswith('inad.')}); ad = ad.to(dev).eval()
-    os.makedirs(a.out, exist_ok=True); U = sorted(os.path.basename(f)[:-4] for f in glob.glob(f'{a.data}/mixed/*.npy')); R = []
-    for u in U:
-        c = torch.from_numpy(np.load(f'{a.data}/mixed/{u}.npy')).float().reshape(-1, 1024).to(dev)
-        with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16): o = ad(c).float()
-        R.append(float(o.norm(dim=-1).mean())); np.save(f'{a.out}/{u}.npy', o.half().cpu().numpy())
-    print(f'ADAPT_DONE {len(U)}개 · {a.ckpt} · 출력 토큰 노름 평균 {np.mean(R):.3f}', flush=True); sys.exit()
 
 if a.mode == 'genz':
     tokv = a.cond == 'tokv'; m = build(tokv).eval()

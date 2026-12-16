@@ -28,24 +28,13 @@ flags() { case $1 in g0) echo "$EP";;   # 11-15: 기존 Ours 설정 (공개 인�
                      ausvpl) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --sem_loc ${SL:-4}";;   # 11-15 A: ausvp + Semantic 위치 토큰 g×g (SL, 기본 4 → 16개)
                      ausvpn) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --lam_nce ${LN:-0.1} --nce_temp ${NT:-0.02}";;   # 11-15 C: ausvp + 출력 토큰 대비 손실
                      ausvpln) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --sem_loc ${SL:-4} --lam_nce ${LN:-0.1} --nce_temp ${NT:-0.02}";;   # 11-15 A + C
-                     aupvr) echo "$EU --mem branch --v_pool 2 --v_res_basis ${VRB:-$TGT/vres_basis_k32.npz}";;   # 11-17 추가 논문 Variational 임시 실험 (= base_vres, 이미 이 이름으로 학습 중이라 남김) — 먼저 prep_vres_basis.py
                      # 11-17 추가 논문 이름 규칙 (사용자): 지금 기준 = base (= aup: UKB 인코더 + 새 구조 + patch 2×2 묶음, SV Encoder 있음), 더한 것은 이름에 다 붙임
                      base) echo "$EU --mem branch --v_pool 2";;
-                     base_vres) echo "$EU --mem branch --v_pool 2 --v_res_basis ${VRB:-$TGT/vres_basis_k32.npz}";;   # + Variational 잔차 (범주 평균 토큰 + PCA 32, = aupvr)
-                     base_sharedsv) echo "$EU --mem branch --v_pool 2 --shared_sv 1 --film 0 --lam_subj 0";;   # + S · V 피험자 공통 (이전 Perceptive FiLM · 피험자 분류 끔), 보정 없음 — 대조
-                     base_sharedsv_calib) echo "$EU --mem branch --v_pool 2 --shared_sv 1 --film 0 --lam_subj 0 --calib 1 --calib_init ${CAL:-$W/prism_calib/s16/calib.pt}";;   # + 1단계 영역별 보정(고정) = Perceptive 개선안
-                     base_sharedsv_calib_bound_keep) echo "$EU --mem branch --v_pool 2 --shared_sv 1 --film 0 --lam_subj 0 --calib 1 --calib_init ${CAL:?CAL 필요 (크기 묶기 + 보존 항 1단계 calib.pt)}";;   # 11-18 보정 다시: 크기 묶기(bound · renorm) + 보존 항(keep), 설정은 calib.pt에 들어 있음
-                     ausvp_sharedsv) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --shared_sv 1 --film 0 --lam_subj 0";;   # 11-18 최종 Ours(ausvp) + S · V 피험자 공통 (FiLM · 피험자 분류 끔)
                      ausvp_s1) echo "$EU --mem branch --v_pool 2 --sv_enc 0";;   # 11-26 V-7 대조: 최종 Ours(ausvp) 설정 그대로 + 피험자 1번만 학습
                      ausvp_vtgt_bandenergy_s1) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --view_tgt ${V7T:-$TGT/v7_bandenergy.npz}";;   # 11-26 V-7: ausvp_s1에서 Variational 정답만 범주 뺀 공간 주파수 에너지 3개로 (prep_v7_bandenergy.py)
                      ausvp_8sub) echo "$EU --mem branch --v_pool 2 --sv_enc 0";;   # 11-21 P-2 ㉰: 최종 Ours(ausvp) 설정 그대로 + 4번 포함 8명 학습 (피험자는 SUBS8)
                      ausvp_regionw) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --region_w 1 --region_prior ${RP:-$W/prism_calib/region_prior.npz}";;   # 11-20 (b): 최종 Ours(ausvp) + 공통 영역 가중 (S · V 따로, 공통 + 피험자별 조정, prep_region_prior.py 사전값)
                      ausvp_regionw_noprior) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --region_w 1";;   # 11-20 (b) 대조: 사전값 없이 모든 영역 같은 가중에서 시작 (사전값 효과 따로 보기)
-                     ausvp_sharedsv_regionw) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --shared_sv 1 --film 0 --lam_subj 0 --region_w 1 --region_prior ${RP:-$W/prism_calib/region_prior.npz}";;   # 11-20 (b): S · V 피험자 공통 한 벌 + 공통 영역 가중 (대조 = ausvp_sharedsv, 11-18 5090)
-                     ausvp_oraclesil) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --oracle_sil $TGT/silhouettes32.npz";;   # 11-18 V-0 (진단 전용 상한): 최종 Ours(ausvp) + 정답 실루엣 지도(영상 10프레임 평균)를 V 메모리에
-                     ausvp_oraclesil_catmean) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --oracle_sil $W/prism_calib/vmaps/sil_catmean.npz";;   # 11-19 V-0 대조: 정답 범주의 평균 실루엣 지도만 (diag_vceil.py --maps_out)
-                     ausvp_oraclesil_pred) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --oracle_sil $W/prism_calib/vmaps/sil_pred.npz";;   # 11-19 V-0 대조: 범주 평균 + V1–V4 커널 릿지 예측 잔차 (피험자별, train은 5겹 밖 예측)
-                     ausvp_siltmpl) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --sil_tmpl $TGT/silhouettes32.npz";;   # 11-19 V-T: 최종 Ours(ausvp) + 범주 평균 실루엣을 Semantic 예측 범주 확률로 섞어 V 메모리에 (정답 안 씀)
                      ausvp_app) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --lam_app 1.0 --app_tgt $TGT/app_target.npz";;   # 11-28 F-1: 최종 Ours(ausvp) + Statistic Regressor(질감 PC1 · PC2, Mixed 전체 · 피험자별) L_app w 1.0
                      ausvp_app_v384) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --lam_app 1.0 --app_in v --app_tgt $TGT/app_target.npz";;   # 11-29 F-3: F-1(ausvp_app)과 같고 Statistic Regressor 입력만 Variational 갈래 384
                      ausvp_app_v384_noshapehead_meanpool) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --lam_app 1.0 --app_in v --app_tgt $TGT/app_target.npz --var_heads none --sem_pool mean";;   # 11-30 F-4: F-3(ausvp_app_v384)에서 Shape Head(Variational head · L_var · Aggregate) 빼고 Semantic attention pooling → 패치 평균
@@ -57,10 +46,7 @@ flags() { case $1 in g0) echo "$EP";;   # 11-15: 기존 Ours 설정 (공개 인�
                      ausvp_compsel_l2) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --comp_sel 1 --lam_sel 1e-2";;   # 11-28 M-1: 같은 것, 희소 λ 1e-2
                      ausvp_linpath) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --lin_path 1 --lin_norm 1";;   # 11-19 C-1: 최종 Ours(ausvp) + Semantic 원 신호 선형 경로(프레임 평균 65,536픽셀 → 1024, 피험자별, 0 초기화, 입력 z-score)
                      ausvp_csr) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --var_heads csr";;   # 11-19 Variational 이전 정답(프레임별 Center · Scale · Rotate head)을 최종 Ours 바탕에서 — 성분 소거 기준 행
-                     ausvp_csr_dropC) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --var_heads csr --csr_drop c";; ausvp_csr_dropS) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --var_heads csr --csr_drop s";; ausvp_csr_dropR) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --var_heads csr --csr_drop r";;   # 성분 하나씩 뺌 (head · 손실 · Aggregate 입력)
                      ausvp_framesil) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --var_heads sil --view_tgt ${FSIL:-$TGT/framesil16.npz}";;   # 11-20 Variational 정답 = 프레임별 실루엣 차이 지도 16×16 (prep_framesil_targets.py: 물체 6프레임 평균 · 프레임별 train 평균을 뺌), 최종 Ours 바탕
-                     ausvp_csr_noframeemb) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --var_heads csr --no_frame_emb 1";; ausvp_csr_noframeemb_dropR) echo "$EU --mem branch --v_pool 2 --sv_enc 0 --var_heads csr --no_frame_emb 1 --csr_drop r";;   # Frame Embedding 끔 (프레임 번호를 안 알려 줌) · 거기서 Rotate 뺌
-                     base_vres_sharedsv_calib) echo "$EU --mem branch --v_pool 2 --v_res_basis ${VRB:-$TGT/vres_basis_k32.npz} --shared_sv 1 --film 0 --lam_subj 0 --calib 1 --calib_init ${CAL:-$W/prism_calib/s16/calib.pt}";;   # V 잔차 + Perceptive 개선안 둘 다
                      ausv) echo "$EU --mem branch --sv_enc 0";; auc) echo "$EU --mem branch --v_center 1";;
                      x) echo "$EX --mem branch";; xp) echo "$EX --mem branch --v_pool 2";; xsv) echo "$EX --mem branch --sv_enc 0";; xc) echo "$EX --mem branch --v_center 1";; *) echo BAD;; esac; }
 for n in $RUNS; do case $n in *_vtgt_bandenergy_*) [ -f "${V7T:-$TGT/v7_bandenergy.npz}" ] || { echo "V-7 정답 없음 — prep_v7_bandenergy.py 먼저"; exit 1; };; esac; done   # 11-26
@@ -79,7 +65,7 @@ one() {
   local S=$SUBS B=14; case $n in *_8sub) S=$SUBS8; B=16;; *_s1) S=sub-0001;; esac   # 11-26 V-7: 이름이 _s1로 끝나면 피험자 1번만   # 11-21 P-2: 8명 run만 피험자 목록을 따로 · 11-23 사용자: bs 16 (피험자당 2, 14는 8명으로 안 나뉨)
   echo "=== 학습 시작 $n ($(flags $n)) 피험자 $S $(date +%H:%M:%S)"
   $PY $PR/train_prism.py --repo $W/MinD-3D --data_root $DR --tgt $TGT --subs $S --bs $B --max_step $STEPS \
-    --workers ${WK:-4} --polite ${POLITE:-65} --per_subject 1 --arch fig --sem_clip front --var_mode feat --var_heads shape --view_tgt $VT --lam_vadv 0 \
+    --workers ${WK:-4} --polite ${POLITE:-65} --per_subject 1 --arch fig --sem_clip front --var_mode feat --var_heads shape --view_tgt $VT \
     --seed 1 --holdout $HOLD ${SAVE:+--save_steps $SAVE} $(flags $n) $X --resume --out_dir $M > $L 2>&1
   echo "=== 학습 끝 $n $(date +%H:%M:%S) | $(grep -E '^\[hold\]' $L | tail -1 | cut -c1-200)"
   [ $TEST = 1 ] && { grep -E 'Traceback|Error|out of memory' $L | tail -3; grep -oE 'step [0-9]+/[0-9]+.*' $L | tail -1 | cut -c1-160; nvidia-smi --query-gpu=index,memory.used --format=csv,noheader | tr '\n' ' '; echo; }

@@ -20,7 +20,7 @@
 | 단계 | 파일 |
 |---|---|
 | 공통 경로 · GPU · CPU 몫 | `scripts/common.sh` |
-| 인코더 모델 · 학습 · 추론 | `prism.py` · `train_prism.py` · `infer_prism.py` · `sep_losses.py` · `token_util.py` · `train_calib.py` · `polite.py` (+ 정답 준비 `prep_*.py` · `build_view_targets.py` · `scripts/dino.sh`) |
+| 인코더 모델 · 학습 · 추론 | `prism.py` · `train_prism.py` · `infer_prism.py` · `token_util.py` · `polite.py` (+ 정답 준비 `prep_*.py` · `build_view_targets.py` · `scripts/dino.sh`) |
 | 인코더 실행 | `scripts/run_branch.sh` (1차, 이름 `aup_app_v384_noshapehead_semblock_nopatch_bank`) · `scripts/run_s3.sh` · `scripts/run_p10_4090.sh` (2차) |
 | 조건 토큰 · 문장 · 세밀함 조향 | `g33_feat.py` (+ `g28_feat.py`) · `text_prompts.py` · `f1_steer_json.py` · `scripts/run_branch_subs.sh` |
 | LoRA 정답 · 학습 | `g27_prep.py`(학습 · 검증 목록) · `g30_occ.py make_sn`(공식 방식 점유) · `v4_train.py encz`(구조 잠재) · `v4_train.py train` |

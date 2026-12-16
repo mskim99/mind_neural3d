@@ -7,7 +7,7 @@
 #  11-10: components.npz에 clip(S CLIP 벡터 [N, 1024]) · vt(V 예측 프레임 평균, var_heads sil · view · shape일 때)도 저장
 #  2단계(GLB)는 meshgen venv의 trellis_tools.py gen
 #  11-21 P-2 새 피험자 "짝 없이" (--fmri_sub와 같이): --own_stats train|list = feat_norm 평균 · 표준편차를 그 피험자 자기 fMRI로 다시 잼 (라벨 · 짝 없이, 학습 때와 같은 식 · 프레임 2~7 각각이 표본)
-#    train = core_train 목록 (4번처럼 train이 있는 피험자), list = 추론하는 목록 그대로 (AP 9번 · APAC 11번처럼 그것밖에 없는 피험자). S · V가 피험자 공통(shared_sv)인 모델에서만 — 그러면 --subs 갈래 번호와 무관
+#    train = core_train 목록 (4번처럼 train이 있는 피험자), list = 추론하는 목록 그대로 (AP 9번 · APAC 11번처럼 그것밖에 없는 피험자). (S · V 피험자 공통 모델 shared_sv는 12-16 git 정리 2차에서 지움 — 지금은 --subs 갈래의 feat_norm 통계만 바꿈)
 #    --rw_common 1 = 영역 가중의 피험자별 조정 d를 0으로 (공통 가중만). 출력 폴더 <fmri_sub>_new_keep
 import os, sys, argparse, numpy as np, torch
 sys.path.insert(0, '.'); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,7 +18,6 @@ p.add_argument('--repo', required=True); p.add_argument('--data_root', required=
 p.add_argument('--out', required=True); p.add_argument('--subs', default=''); p.add_argument('--split', default='test')
 p.add_argument('--perceptive', default='keep', choices=['keep', 'mean']); p.add_argument('--bs', type=int, default=8)
 p.add_argument('--fold', default=''); p.add_argument('--tok_pool', type=int, default=0); p.add_argument('--save_tokens', type=int, default=1)
-p.add_argument('--save_var', type=int, default=0)   # 11-24 V-4: 1이면 디코더가 받는 Variational 특징 var_feat [T + patch, 768]을 <od>/var/<uid>.npy (fp16)
 p.add_argument('--names', default='')   # uid 목록 파일: 이 물체만 (fold 거른 뒤)
 p.add_argument('--fmri_sub', default='')   # AP · APAC (MinD-3D++ Tab.3, "model trained on Subject 1"): 학습에 없던 피험자 fMRI(예: sub-0009)를 --subs 하나(예: sub-0001)의 갈래로 추론
 p.add_argument('--list', default='')       # 물체 목록 파일 (기본 annotations/core_<split>_list.txt, APAC는 annotations/apac_list.txt)
@@ -31,17 +30,11 @@ ck = torch.load(a.ckpt, map_location='cpu')
 SUBS = ck['subs']; SYN = ck['classes']; FRAMES = list(range(2, 8))
 model = build_from_ckpt(ck, a.repo).cuda().eval()   # 피험자별 체크포인트는 enc_paths에서 ViT, 옛 체크포인트(11-02 첫 학습)는 Temporal Stem 없음
 if a.film_off: model.use_film = False; print('[film_off] Perceptive FiLM 끔 (γ = β = 0)', flush=True)
-OSIL = {}
-if (ck.get('args') or {}).get('oracle_sil'):                 # 11-18 V-0: 정답 실루엣 지도 (진단 전용 상한, 학습 때 경로)
-    _z = np.load(ck['args']['oracle_sil'])
-    for _kk in _z.files:
-        if _kk == 'sil': OSIL.update({('*', str(u)): _z['sil'][i].astype(np.float32).mean(0) / 255.0 for i, u in enumerate(_z['uids'])})
-        elif _kk == 'map' or _kk.startswith('map_'): OSIL.update({('*' if _kk == 'map' else _kk[4:], str(u)): _z[_kk][i].astype(np.float32) for i, u in enumerate(_z['uids'])})
 print('load ok | per_subject', bool((ck.get('args') or {}).get('per_subject', 0)), '| subs', SUBS, flush=True)
 ids = [l.strip() for l in open(a.list or os.path.join(a.data_root, 'annotations', f'core_{a.split}_list.txt')) if l.strip()]
 assert not a.fmri_sub or (a.subs and ',' not in a.subs), '--fmri_sub는 --subs에 갈래 피험자 하나'
 if a.own_stats:
-    assert a.fmri_sub and model.feat_norm and model.shared_sv, '--own_stats는 --fmri_sub + feat_norm + shared_sv 모델에서만'
+    assert a.fmri_sub and model.feat_norm, '--own_stats는 --fmri_sub + feat_norm 모델에서만'
 if a.rw_common:
     assert hasattr(model, 'rw'), '--rw_common: 영역 가중 없는 모델'
     with torch.no_grad(): model.rw.d_s.zero_(); model.rw.d_v.zero_()
@@ -73,33 +66,28 @@ for sub in (a.subs.split(',') if a.subs else SUBS):
                 if o_[kk] is not None: acc_[kk] = acc_.get(kk, 0) + o_[kk].float().sum(0, keepdim=True)   # P-10(v_patch 0): 디코더 Appearance 특징 없음 → 바꿀 것 없음, 토큰 = keep과 같음
         REF = {kk: v / len(tk) for kk, v in acc_.items()}; print(f'[off {a.off}] train {len(tk)} 평균으로 바꿈: ' + ', '.join(f'{kk} {tuple(v.shape)}' for kk, v in REF.items()), flush=True)
         if not REF: print(f'[off {a.off}] 이 모델은 디코더에 들어가는 해당 갈래 특징이 없음 → 토큰은 keep과 같음 (생성 입력 쪽에서 끔)', flush=True)
-    comp = {k: [] for k in ('name', 'sem', 'var', 'perc', 'cls_pred', 'cls_score', 'cls', 'subj_pred', 'tok_pool', 'img', 'clip', 'vt', 'zb', 'w_ent', 'w_max', 'app', 'bri')}
+    comp = {k: [] for k in ('name', 'sem', 'var', 'perc', 'cls_pred', 'cls_score', 'cls', 'subj_pred', 'tok_pool', 'clip', 'vt', 'zb', 'w_ent', 'w_max', 'app', 'bri')}
     for i in range(0, len(ids), a.bs):
         ks = ids[i:i + a.bs]
         x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, dsub, 'npy_data', k + '.npy')).astype(np.float32)[FRAMES] for k in ks])).cuda()
         fi = torch.tensor(FRAMES).expand(len(ks), -1).cuda()
         with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16):
             out = model(x, fi, torch.full((len(ks),), si, dtype=torch.long, device='cuda'), perceptive_override=None if a.perceptive == 'keep' else 'mean',
-                        sem_override=REF['sem_feat'].expand(len(ks), -1, -1) if 'sem_feat' in REF else None, var_override=REF['var_feat'].expand(len(ks), -1, -1) if 'var_feat' in REF else None, match_override=REF.get('sem_vec'),
-                        sil=torch.from_numpy(np.stack([OSIL.get((dsub, k.split('/')[1]), OSIL.get(('*', k.split('/')[1]))) for k in ks])).cuda() if OSIL else None)
+                        sem_override=REF['sem_feat'].expand(len(ks), -1, -1) if 'sem_feat' in REF else None, var_override=REF['var_feat'].expand(len(ks), -1, -1) if 'var_feat' in REF else None, match_override=REF.get('sem_vec'))
         if a.tok_pool: comp['tok_pool'].append(pool(out['cond_tokens'].float()).half().cpu())
         for j, k in enumerate(ks if a.save_tokens else []):
             np.save(f'{od}/tokens/{k.split("/")[1]}.npy', out['cond_tokens'][j].float().half().cpu().numpy())
-        if a.save_var:
-            os.makedirs(f'{od}/var', exist_ok=True)
-            for j, k in enumerate(ks): np.save(f'{od}/var/{k.split("/")[1]}.npy', out['var_feat'][j].float().half().cpu().numpy())
         comp['name'] += ks; comp['cls'] += [SYN.index(k.split('/')[0]) if k.split('/')[0] in SYN else -1 for k in ks]   # APAC: 학습에 없는 범주 = −1
         comp['sem'].append(out['sem_vec'].float().cpu()); comp['var'].append(out['var_vec'].float().cpu()); comp['perc'].append(out['perc_vec'].float().cpu())
         sc = (out['sem_clip'].float() @ model.prototypes.t()).cpu(); comp['cls_score'].append(sc)   # CLIP 텍스트 프로토타입과 cos
         comp['cls_pred'].append(sc.argmax(-1)); comp['subj_pred'].append(out['subj_logit'].argmax(-1).cpu())
-        if 'sem_img' in out: comp['img'].append(out['sem_img'].float().cpu())
         comp['clip'].append(out['sem_clip'].float().cpu())
         if 'z_B' in out: comp['zb'].append(out['z_B'].float().cpu()); comp['w_ent'].append(out['bank_w_ent_b'].float().cpu()); comp['w_max'].append(out['bank_w_max_b'].float().cpu())   # 11-28 P-5                                  # 11-10: S의 CLIP 벡터 (정규화, 프로토타입 공간)
         if 'bri' in out: comp['bri'].append(out['bri'].float().cpu())                  # 12-08 A-19: 예측 밝기 (표준화 척도)
         if 'app' in out: comp['app'].append(out['app'].float().cpu())                  # 11-28 F-1: 질감 PC1 · PC2 예측
-        if 'vt' in out: comp['vt'].append(out['vt'].float().mean(1).cpu())               # 11-10: V 예측 (shape면 개체 형상 [cy, w, h, area] 표준화, 프레임 평균)             # 11-10 A안: 예측 이미지 임베딩 (정규화 전)
+        if 'vt' in out: comp['vt'].append(out['vt'].float().mean(1).cpu())               # 11-10: V 예측 (shape면 개체 형상 [cy, w, h, area] 표준화, 프레임 평균)
     np.savez(f'{od}/components.npz', name=np.array(comp['name']), cls=np.array(comp['cls']), classes=np.array(SYN),
-             **{k: torch.cat(comp[k]).numpy() for k in ('sem', 'var', 'perc', 'cls_pred', 'cls_score', 'subj_pred', 'tok_pool', 'img', 'clip', 'vt', 'zb', 'w_ent', 'w_max', 'app', 'bri') if comp[k]})
+             **{k: torch.cat(comp[k]).numpy() for k in ('sem', 'var', 'perc', 'cls_pred', 'cls_score', 'subj_pred', 'tok_pool', 'clip', 'vt', 'zb', 'w_ent', 'w_max', 'app', 'bri') if comp[k]})
     cl = np.array(comp['cls']); kn = cl >= 0
     acc = float((torch.cat(comp['cls_pred']).numpy()[kn] == cl[kn]).mean()) if kn.any() else float('nan')
     print(f'{dsub} ({sub} 갈래) {a.perceptive}: {len(ids)} 물체 → {od}, 범주 정확도 {acc:.3f} (13범주 안 {int(kn.sum())}개)', flush=True)
