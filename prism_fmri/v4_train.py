@@ -34,6 +34,7 @@ p.add_argument('--shuffle_in_cat', type=int, default=-1)   # 12-01 G-2 대조: �
 p.add_argument('--ann', default='/home/oem/jhj/MinD-3D++/data/fMRI-Shape/annotations/core_train_list.txt')   # G-2: 범주(synset/uid) 목록
 p.add_argument('--accum', type=int, default=1)   # 11-30 G-1: 기울기 누적 (실제 묶음 = bs × accum, 5090 32 GB에서 bs 4 × 2)
 p.add_argument('--hold', type=float, default=0.0)   # 11-30 G-1: 학습 물체 중 이 비율(물체 단위, 모든 피험자 같은 물체)을 검증 손실용으로 뺌
+p.add_argument('--val_max', type=int, default=200); p.add_argument('--val_by_dir', type=int, default=0)   # 12-14 G01: 검증 쌍 최대 수(0 = 전부, 기본 200 = 지금 동작) · 1이면 --data 폴더(피험자)별 검증 손실도 <out>/val_subj.csv에
 p.add_argument('--val_every', type=int, default=250); p.add_argument('--grad_ckpt', type=int, default=0)   # 11-30 G-1: 블록 gradient checkpointing
 p.add_argument('--lora_r', type=int, default=0); p.add_argument('--lora_alpha', type=float, default=64.0)   # 12-07 G-7 ㉮: > 0이면 cross-attention Q · V 투영에만 LoRA(B = 0에서 시작, A = kaiming), 나머지(norm2 포함) 전부 고정. 저장은 합친 to_q · to_kv 가중치(trellis_tools --ss_ft 그대로) + lora_<step>.pt. 0 = 지금 동작
 p.add_argument('--mix_img', type=int, default=0)   # 12-07 G-7 ㉯: 1이면 묶음마다 절반(bs // 2)은 fMRI 토큰 ↔ GT, 나머지 절반은 따로 섞은 학습 물체의 자극 프레임 0 DINOv2 토큰(--img_tok) ↔ 그 GT. 이미지 쪽은 토큰 잡음 없음, 조건 버림은 같음. 0 = 지금 동작
@@ -195,15 +196,17 @@ if a.mode == 'train':
         import torch.utils.checkpoint as _ck
         for b in m.fm.blocks:
             _f = b.forward; b.forward = (lambda f: (lambda *x, **k: _ck.checkpoint(f, *x, use_reentrant=False, **k)))(_f)
-    g0 = torch.Generator().manual_seed(123); VT = [(torch.sigmoid(torch.randn(1, generator=g0) + 1.0), torch.randn(1, 8, 16, 16, 16, generator=g0)) for _ in VAL[:200]]
+    g0 = torch.Generator().manual_seed(123); VT = [(torch.sigmoid(torch.randn(1, generator=g0) + 1.0), torch.randn(1, 8, 16, 16, 16, generator=g0)) for _ in VAL[: a.val_max or None]]
+    VD = {}   # G01: 마지막 검증의 폴더별 평균
     def val_loss():   # 검증 물체 최대 200쌍 · 고정 t · 고정 노이즈 · 잡음 · 조건 버림 없음
         if not VAL: return float('nan')
-        m.eval(); L = []
+        m.eval(); L = []; LD = {}
         with torch.no_grad():
-            for (d, u), (t, e) in zip(VAL[:200], VT):
+            for (d, u), (t, e) in zip(VAL[: a.val_max or None], VT):
                 c = load_cond(d, u, tokv)[None].to(dev); x0 = torch.from_numpy(np.load(f'{a.z}/{u}.npy'))[None].float().to(dev); t = t.to(dev); e = e.to(dev); tt = t.view(-1, 1, 1, 1, 1)
                 with torch.autocast('cuda', dtype=torch.bfloat16): pr = m((1 - tt) * x0 + (1e-5 + (1 - 1e-5) * tt) * e, t * 1000, c)
-                L.append(F.mse_loss(pr.float(), (1 - 1e-5) * e - x0).item())
+                L.append(F.mse_loss(pr.float(), (1 - 1e-5) * e - x0).item()); LD.setdefault(d, []).append(L[-1])
+        VD.clear(); VD.update({d: float(np.mean(v)) for d, v in LD.items()})
         m.train(); return float(np.mean(L))
     isnew = lambda n_: '.ad.' in n_ or n_.startswith('tm.') or n_.startswith('inad.')   # G-9 · G-28 모듈도 새 모듈 → --lr_new
     new = [q for n_, q in m.named_parameters() if q.requires_grad and isnew(n_)]; old = [q for n_, q in m.named_parameters() if q.requires_grad and not isnew(n_)]
@@ -267,6 +270,7 @@ if a.mode == 'train':
             isv = VAL and (step % a.val_every == 0 or step == a.steps)
             vl = val_loss() if isv else float('nan'); mm = torch.cuda.max_memory_allocated() / 2 ** 30; ve = float('nan')
             if isv and EMA is not None: swap_ema(); ve = val_loss(); swap_ema()
+            if isv and a.val_by_dir: open(f'{a.out}/val_subj.csv', 'a').write(''.join(f'{step},{d},{v:.5f}\n' for d, v in VD.items()))   # G01: EMA(있으면) 검증의 폴더별 값
             log.write(f'{step},{np.mean(run):.5f},{gm:.5f},{sp:.3f},{vl:.5f},{mm:.1f}' + (f',{ve:.5f}' if EMA is not None else '') + '\n'); log.flush()
             print(f'[train {a.cond}] step {step}/{a.steps} loss {np.mean(run):.4f} val {vl:.4f}' + (f' val_ema {ve:.4f}' if EMA is not None else '') + f' |g| {gm:.4f} {sp:.2f}s/step 메모리 {mm:.1f} GB 끝 {kst(time.time() + sp * (a.steps - step))} KST', flush=True); run = []
             vb = ve if EMA is not None else vl

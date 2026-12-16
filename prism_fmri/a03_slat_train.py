@@ -11,7 +11,7 @@ import os, sys, glob, json, time, argparse, numpy as np, torch, torch.nn as nn, 
 p = argparse.ArgumentParser()
 p.add_argument('--tok', required=True); p.add_argument('--z', required=True); p.add_argument('--out', required=True)
 p.add_argument('--train_list', required=True); p.add_argument('--val_list', required=True)
-p.add_argument('--ann', default='/home/oem/jhj/MinD-3D++/data/fMRI-Shape/annotations/core_train_list.txt')
+p.add_argument('--ann', default=os.path.expanduser('~/neuro3d_work/jhj/MinD-3D++/data/fMRI-Shape/annotations/core_train_list.txt') if os.path.exists(os.path.expanduser('~/neuro3d_work')) else '/home/oem/jhj/MinD-3D++/data/fMRI-Shape/annotations/core_train_list.txt')
 p.add_argument('--trellis_repo', default='/home/oem/jhj/meshgen_tools/repo/third_party/TRELLIS')
 p.add_argument('--lora_r', type=int, default=64); p.add_argument('--lora_alpha', type=float, default=64.0); p.add_argument('--lr', type=float, default=1e-4)
 p.add_argument('--bs', type=int, default=4); p.add_argument('--accum', type=int, default=2); p.add_argument('--steps', type=int, default=4000)
@@ -26,7 +26,7 @@ from xformers.ops import fmha
 _mea = xops.memory_efficient_attention
 def _mea_cutlass(q, k, v, attn_bias=None, p=0.0, scale=None, *, op=None, **kw):
     return _mea(q, k, v, attn_bias, p, scale, op=op if op is not None else (fmha.cutlass.FwOp, fmha.cutlass.BwOp), **kw)
-xops.memory_efficient_attention = _mea_cutlass; fmha.memory_efficient_attention = _mea_cutlass
+if os.environ.get('A03_XF', 'cutlass') == 'cutlass': xops.memory_efficient_attention = _mea_cutlass; fmha.memory_efficient_attention = _mea_cutlass   # 4090(12-15): A03_XF=auto면 xformers 기본 선택
 from trellis import models as TM
 import trellis.modules.sparse as sp
 snaps = sorted(glob.glob(os.path.join(os.environ.get('HF_HOME', ''), 'hub', 'models--microsoft--TRELLIS-image-large', 'snapshots', '*', 'pipeline.json')))
@@ -109,7 +109,7 @@ def save(tag):
     for i, b in enumerate(fm.blocks):
         for nm in ('to_q', 'to_kv'): sd[f'fm.blocks.{i}.cross_attn.{nm}.weight'] = getattr(b.cross_attn, nm).merged().cpu()
     torch.save(sd, f'{a.out}/ft_{tag}.pt'); torch.save({n_: q.detach().cpu() for n_, q in TP}, f'{a.out}/lora_{tag}.pt')
-print(f'[train] LoRA r {a.lora_r} α {a.lora_alpha} · 학습 파라미터 {sum(q.numel() for _, q in TP) / 1e6:.1f}M · bs {a.bs} × 누적 {a.accum} · step {a.steps} · lr {a.lr} · EMA {a.ema} · 조건 버림 {a.p_uncond} · 범주 섞기 {a.shuffle_in_cat}', flush=True)
+print('[xformers]', os.environ.get('A03_XF', 'cutlass'), flush=True); print(f'[train] LoRA r {a.lora_r} α {a.lora_alpha} · 학습 파라미터 {sum(q.numel() for _, q in TP) / 1e6:.1f}M · bs {a.bs} × 누적 {a.accum} · step {a.steps} · lr {a.lr} · EMA {a.ema} · 조건 버림 {a.p_uncond} · 범주 섞기 {a.shuffle_in_cat}', flush=True)
 log = open(f'{a.out}/train_log.csv', 'w'); log.write('step,loss,sec_per_step,val_online,val_ema,max_mem_gb\n')
 v0 = val_loss() if not a.smoke else float('nan'); print(f'[val] step 0 {v0:.4f}', flush=True); log.write(f'0,,,{v0:.5f},{v0:.5f},\n'); BEST = {'step': 0, 'val': v0 if np.isfinite(v0) else 9e9}
 perm, pi, t0, run = np.random.permutation(len(TR)), 0, time.time(), []
