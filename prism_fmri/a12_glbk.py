@@ -4,7 +4,7 @@
 #           k 제한: k ≤ KMAX(3), k ≤ 1 / (텍스처 선형 값 99번째 백분위 — 단일 튀는 칸 무시) → 그 뒤 1을 넘는 칸만 1로 자름. 다른 버퍼 · 메시는 바이트 그대로
 #  bright : 렌더 폴더(<uid>*/0.png, RGBA)의 물체별 평균 밝기 = 전경(알파 > 127) 화소 RGB 평균 0 ~ 255 (A06 "평균 밝기"와 같은 식)
 #  target_frames : train 자극 프레임 0 물체별 전경(min RGB < 235) 평균 RGB 0 ~ 255의 평균 (R가 목표)
-#  k      : 목표 T · 지금 밝기 b · 지금 k → 새 k = k · T / b (렌더 밝기가 k에 비례한다고 보고 한 번 더 고침), 위 제한 적용
+#  k      : 목표 T · 지금 밝기 b · 지금 k → 새 k = k · (T / b)^gamma (gamma 1 = 첫 A12, 2.2 = 재실행: 렌더 밝기 ≈ k^(1/2.2)), |b − T| < tol이면 그대로, 제한 k ≤ kmax · k ≤ 1 / p99
 import os, sys, io, json, glob, struct, argparse, numpy as np
 from PIL import Image
 KMAX = 3.0
@@ -82,6 +82,7 @@ if __name__ == '__main__':
     p.add_argument('--dir', default=''); p.add_argument('--out', default=''); p.add_argument('--frames', default=''); p.add_argument('--list', default='')
     p.add_argument('--target', type=float, default=0); p.add_argument('--bright', default=''); p.add_argument('--kin', default='')
     p.add_argument('--glb_in', default=''); p.add_argument('--glb_out', default=''); p.add_argument('--kjson', default='')
+    p.add_argument('--gamma', type=float, default=1.0); p.add_argument('--kmax', type=float, default=KMAX); p.add_argument('--tol', type=float, default=0.0)
     a = p.parse_args()
     if a.mode == 'bright':
         B = bright_dir(a.dir); json.dump(B, open(a.out, 'w'), indent=0); print(f'BRIGHT {a.dir} 물체 {len(B)} 평균 {np.mean(list(B.values())):.2f}', flush=True)
@@ -98,10 +99,11 @@ if __name__ == '__main__':
         for gl in sorted(glob.glob(f'{a.glb_in}/*/*.glb')):
             u = os.path.basename(gl)[:-4][:32]; uu = [x for x in B if x.startswith(u[:32])]
             if not uu: continue
-            k0 = K0.get(u, {}).get('k', 1.0); kn = k0 * a.target / max(B[uu[0]], 1e-3); p99 = tex_p99(gl); cap = min(KMAX, 1.0 / max(p99, 1e-6))
-            R[u] = {'k': float(min(kn, cap)), 'k_raw': float(kn), 'cap': float(cap), 'capped': bool(kn > cap), 'b': B[uu[0]], 'p99': p99}
+            k0 = K0.get(u, {}).get('k', 1.0); b = B[uu[0]]; conv = a.tol > 0 and abs(b - a.target) < a.tol
+            kn = k0 if conv else k0 * (a.target / max(b, 1e-3)) ** a.gamma; p99 = tex_p99(gl); cap = min(a.kmax, 1.0 / max(p99, 1e-6))
+            R[u] = {'k': float(min(kn, cap)), 'k_raw': float(kn), 'cap': float(cap), 'capped': bool(kn > cap), 'b': b, 'p99': p99, 'conv': bool(conv)}
         json.dump(R, open(a.out, 'w'), indent=0); ks = np.array([v['k'] for v in R.values()])
-        print(f'K 물체 {len(R)} · k 평균 {ks.mean():.3f} 중앙 {np.median(ks):.3f} 범위 {ks.min():.3f} ~ {ks.max():.3f} · 제한에 걸림 {sum(v["capped"] for v in R.values())}', flush=True)
+        print(f'K 물체 {len(R)} · k 평균 {ks.mean():.3f} 중앙 {np.median(ks):.3f} 범위 {ks.min():.3f} ~ {ks.max():.3f} · 제한 걸림 {sum(v["capped"] for v in R.values())} (상한 {sum(v["capped"] and v["cap"] >= a.kmax - 1e-6 for v in R.values())} · p99 {sum(v["capped"] and v["cap"] < a.kmax - 1e-6 for v in R.values())}) · 이미 목표 ±{a.tol:g} {sum(v["conv"] for v in R.values())} · b 평균 {np.mean([v["b"] for v in R.values()]):.1f}', flush=True)
     elif a.mode == 'scale':   # glb_in/<u>/<u>.glb → glb_out/<u>/<u>.glb (k json)
         K = json.load(open(a.kjson)); n = 0
         for gl in sorted(glob.glob(f'{a.glb_in}/*/*.glb')):
