@@ -11,7 +11,9 @@
 import os, sys, glob, json, time, argparse, numpy as np, torch, torch.nn as nn
 p = argparse.ArgumentParser()
 for k in ('trellis_repo', 'lat', 'masks', 'app_npz', 'p1', 'ann', 'film', 'out'): p.add_argument('--' + k, required=True)
-p.add_argument('--val_list', default=''); p.add_argument('--sA', type=float, default=1.0); p.add_argument('--seed', type=int, default=0); p.add_argument('--limit', type=int, default=0)
+p.add_argument('--val_list', default=''); p.add_argument('--sA', type=float, default=1.0)
+p.add_argument('--a_json', default='')   # 12-17 A14 S2a: 조건 a를 이 값으로 바꿈 {uid: [s₁, s₂]} (평가 정답 stim은 그대로 자극 값)
+p.add_argument('--extra_views', default='')   # 12-17 S1 감시: 학습에 안 쓴 카메라 '방위:고도,…'(도, P1 방향 기준 오프셋) → s₁ · s₂_x; p.add_argument('--seed', type=int, default=0); p.add_argument('--limit', type=int, default=0)
 a = p.parse_args(); os.makedirs(f'{a.out}/r0', exist_ok=True)
 sys.path.insert(0, a.trellis_repo); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault('SPCONV_ALGO', 'native'); os.environ.setdefault('ATTN_BACKEND', 'xformers'); os.environ.setdefault('SPARSE_ATTN_BACKEND', 'xformers')
@@ -56,7 +58,10 @@ tex = Tex(a.app_npz); Z = np.load(a.app_npz); APP = {str(k).split('/')[-1]: Z['a
 B1 = json.load(open(f'{a.p1}/p1_b.json')); YAWS = [B1['align']['best_offset'] + B1['align']['best_sign'] * 60 * k for k in range(6)]
 EX, IN = render_utils.yaw_pitch_r_fov_to_extrinsics_intrinsics([float(np.deg2rad(y)) for y in YAWS], [float(np.deg2rad(30))] * 6, 1.5, 56)
 VL = a.val_list or f'{a.lat}/val_uids.txt'
-V = [l.strip() for l in open(VL) if l.strip() and os.path.exists(f'{a.lat}/{l.strip()}.npz') and l.strip() in APP][: a.limit or None]
+AJ = {u: np.array(v, np.float32) for u, v in json.load(open(a.a_json)).items()} if a.a_json else None
+V = [l.strip() for l in open(VL) if l.strip() and os.path.exists(f'{a.lat}/{l.strip()}.npz') and l.strip() in APP and (AJ is None or l.strip() in AJ)][: a.limit or None]
+XV = [(float(x.split(':')[0]), float(x.split(':')[1])) for x in a.extra_views.split(',') if x]
+if XV: EXX, INX = render_utils.yaw_pitch_r_fov_to_extrinsics_intrinsics([float(np.deg2rad(YAWS[0] + B1['align']['best_sign'] * y)) for y, _ in XV], [float(np.deg2rad(e)) for _, e in XV], 1.5, 56)
 
 
 @torch.no_grad()
@@ -70,7 +75,7 @@ ts = np.linspace(1, 0, STEPS + 1); ts = RT * ts / (1 + (RT - 1) * ts); OUT = {};
 for i, u in enumerate(V):
     z = np.load(f'{a.lat}/{u}.npz'); co = torch.cat([torch.zeros(len(z['coords']), 1, dtype=torch.int32), torch.from_numpy(z['coords'].astype(np.int32))], 1).to(dev)
     gen = torch.Generator().manual_seed(a.seed * 1000 + i); x = torch.randn(len(co), flow.in_channels, generator=gen).to(dev)
-    c = TXT[cat[u]]; av = torch.from_numpy(APP[u])[None].to(dev)
+    c = TXT[cat[u]]; av = torch.from_numpy(AJ[u] if AJ is not None else APP[u])[None].to(dev)
     for t, tp in zip(ts[:-1], ts[1:]):
         vc = vel(x, co, t, c)
         v = vc
@@ -87,8 +92,12 @@ for i, u in enumerate(V):
             if len(px): BR.append(float(px.mean())); SA.append(float(((px.max(1) - px.min(1)) / 255).mean()))
             r_ = tex_np(np.ascontiguousarray(img[..., ::-1]))
             if r_ is not None: T.append(r_[0])
+        TX = []
+        for k in range(len(XV)):
+            img = (rnd.render(gs, EXX[k], INX[k])['color'].float().clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8); r_ = tex_np(np.ascontiguousarray(img[..., ::-1]))
+            if r_ is not None: TX.append(r_[0])
     t_ = np.mean(T, 0) if len(T) >= 4 else None
     OUT[u] = {'s12': tex.s12(torch.from_numpy(t_).float().to(dev)).cpu().numpy().tolist() if t_ is not None else None, 'tex': t_.tolist() if t_ is not None else None,
-              'cover': float(np.mean(CV)), 'bright': float(np.mean(BR)) if BR else None, 'sat': float(np.mean(SA)) if SA else None, 'stim': APP[u].tolist(), 'cat': cat[u]}
+              'cover': float(np.mean(CV)), 'a': (AJ[u] if AJ is not None else APP[u]).tolist(), **({'s12_x': tex.s12(torch.from_numpy(np.mean(TX, 0)).float().to(dev)).cpu().numpy().tolist() if len(TX) >= max(1, len(XV) // 2) else None} if XV else {}), 'bright': float(np.mean(BR)) if BR else None, 'sat': float(np.mean(SA)) if SA else None, 'stim': APP[u].tolist(), 'cat': cat[u]}
     if i % 20 == 0: print(f'[gen] {i + 1}/{len(V)} {u[:8]} s12 {OUT[u]["s12"]} cover {OUT[u]["cover"]:.3f} {time.time() - t0:.0f}s', flush=True)
 json.dump({'film': a.film, 'sA': a.sA, 'seed': a.seed, 'obj': OUT}, open(f'{a.out}/eval.json', 'w'), indent=0); print('A14_S1_EVAL_DONE', len(OUT), f'{time.time() - t0:.0f}s', flush=True)
