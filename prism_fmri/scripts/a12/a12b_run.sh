@@ -3,8 +3,9 @@
 #  k ← k · (T / b)^2.2 (렌더 밝기 ≈ k^(1/2.2)), 최대 3회, |b − T| < 3이면 그 물체는 그대로. 제한: k ≤ 6 · k ≤ 1 / 텍스처 99번째 백분위 (하이라이트)
 #  시작점 = 첫 A12 R나 2회째(k2_na · bright_Rna2) — 같은 입력 GLB(prism_a03/gen/base_s42)에 곱하는 k라 이어서 고침
 #  평가 = base_eval.sh (8지표 R2 + CLIP, 방향 보정 = Base s42 yawsel), 이름 a12_Rnb
-SD=$(cd "$(dirname "$0")/.." && pwd); GPU=1 source $SD/common.sh > /dev/null || exit 1
-export CUDA_VISIBLE_DEVICES=1
+RG=${RUN_GPU:-1}   # 12-16 19:2x: GPU 0이 비면 거기서 (총괄 인계 A13 0단계) — RUN_GPU=0
+SD=$(cd "$(dirname "$0")/.." && pwd); GPU=$RG source $SD/common.sh > /dev/null || exit 1
+export CUDA_VISIBLE_DEVICES=$RG
 A=$W/prism_a12; G0=$W/prism_a03/gen/base_s42; YS=$W/prism_a03/yaw/base_s42/yawsel.json; PY=$W/venv/bin/python; K=$PR/a12_glbk.py
 F=/home/oem/jhj/fair_eval; export FE=$F/fair_eval FE_PY=$F/venv/bin/python FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender TORCH_HOME=$F/torch_home FE_WORKERS=${FE_WORKERS:-6}
 ts() { date '+%m-%d %H:%M:%S'; }
@@ -26,6 +27,6 @@ for it in 1 2 3; do
   $PY -c "import json, numpy as np; b=np.array(list(json.load(open('$BIN')).values())); print(f'IT|$it|밝기 평균 {b.mean():.1f} · 목표 ±3 안 {int((abs(b - $T) < 3).sum())} / {len(b)} · 못 미친 물체 {int((b < $T - 3).sum())} (평균 부족 {np.mean(np.clip($T - b, 0, None)[b < $T - 3]) if (b < $T - 3).any() else 0:.1f})')"
   $PY -c "import json, numpy as np, sys; b=np.array(list(json.load(open('$BIN')).values())); sys.exit(0 if (abs(b - $T) < 3).all() else 1)" && { echo "IT|$it|모두 목표 ±3 안 — 멈춤"; break; }
 done
-GLB=$A/glbb$LAST TOK=$W/prism_p16/in/s1/tokens NAME=a12_Rnb OUT=$A/eval/Rnb YS=$YS GPU=1 EVAL_GPU=1 bash $SD/base/base_eval.sh > $A/logs/eval_Rnb.log 2>&1
+GLB=$A/glbb$LAST TOK=$W/prism_p16/in/s1/tokens NAME=a12_Rnb OUT=$A/eval/Rnb YS=$YS GPU=$RG EVAL_GPU=$RG bash $SD/base/base_eval.sh > $A/logs/eval_Rnb.log 2>&1
 echo "EVAL|Rnb|$(grep -aE '10way|^CD' $A/logs/eval_Rnb.log | tr -s ' ' | tr '\n' ' ' | cut -c1-120)|$(ts)"
 echo "=== A12B_DONE $(ts) | 최종 = glbb$LAST"
