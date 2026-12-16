@@ -220,7 +220,7 @@ if a.mode == 'train':
         if EMA is not None: swap_ema()
         save_ft(m, f'{a.out}/ft_{tag}.pt')
         if EMA is not None: swap_ema()
-    print(f'[train] cond {a.cond} | LoRA r {a.lora_r} α {a.lora_alpha} | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}' + (f' | 입력 맞춤 층 {a.adapter} · EMA {a.ema}' if (a.adapter or a.ema) else ''), flush=True)
+    print(f'[train] cond {a.cond} | LoRA r {a.lora_r} α {a.lora_alpha} | 학습 쌍 {len(items)} (폴더 {len(D)}) | 학습 파라미터 기존 {sum(q.numel() for q in old) / 1e6:.1f}M · 새 {sum(q.numel() for q in new) / 1e6:.1f}M | bs {a.bs} × 누적 {a.accum} · step {a.steps} · 검증 쌍 {len(VAL)} · lr {a.lr} / {a.lr_new} · 토큰 잡음 {a.tok_noise} · 조건 버림 {a.p_uncond}' + (f' | EMA {a.ema}' if a.ema else ''), flush=True)
     SAVE = {int(x) for x in a.save.split(',') if x}; log = open(f'{a.out}/train_log.csv', 'a')
     if not a.resume: log.write('step,loss,gate_mean_abs,sec_per_step,val_loss,max_mem_gb' + (',val_ema' if EMA is not None else '') + '\n')
     if not a.resume: v0 = val_loss(); print(f'[val] step 0 {v0:.4f}', flush=True); log.write(f'0,,,,{v0:.5f},' + (f',{v0:.5f}' if EMA is not None else '') + '\n')
