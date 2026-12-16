@@ -42,7 +42,7 @@ for V in ga na; do T=$([ $V = ga ] && echo $TGA || echo $TNA)
   $PY $K scale --glb_in $G0 --glb_out $A/glb1_$V --kjson $A/k/k1_$V.json > /dev/null; rend $A/glb1_$V R${V}1
   $PY $K k --glb_in $G0 --bright $A/k/bright_R${V}1.json --kin $A/k/k1_$V.json --target $T --out $A/k/k2_$V.json | sed "s/^/K2|$V|/"
   $PY $K scale --glb_in $G0 --glb_out $A/glb2_$V --kjson $A/k/k2_$V.json > /dev/null; rend $A/glb2_$V R${V}2
-  GLB=$A/glb2_$V TOK=$W/prism_p16/in/s1/tokens NAME=a12_R$V OUT=$A/eval/R$V YS=$YS GPU=1 bash $SD/base/base_eval.sh > $A/logs/eval_R$V.log 2>&1
+  GLB=$A/glb2_$V TOK=$W/prism_p16/in/s1/tokens NAME=a12_R$V OUT=$A/eval/R$V YS=$YS GPU=1 EVAL_GPU=1 bash $SD/base/base_eval.sh > $A/logs/eval_R$V.log 2>&1
   echo "EVAL|R$V|$(grep -aE '10way|^CD' $A/logs/eval_R$V.log | tr -s ' ' | tr '\n' ' ' | cut -c1-120)|$(ts)"
 done
 echo "=== A12_DONE $(ts)"

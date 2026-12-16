@@ -12,6 +12,6 @@ if [ -z "$YS" ]; then
   wait_gpu_free base_yaw; mgpy $PR/trellis_tools.py yawsel --frames $Y/render --pred $TOK --out $Y --nview 12; YS=$Y/yawsel.json
 fi
 $W/venv/bin/python $PR/yaw_apply.py --glb $GLB --sel $YS --out $Y/glb
-wait_gpu_free base_eval; bash $FE/run_eval.sh $NAME $Y/glb glb 0
+wait_gpu_free base_eval; bash $FE/run_eval.sh $NAME $Y/glb glb ${EVAL_GPU:-0}   # EVAL_GPU: 렌더 · 텍스처 지표 GPU 번호 (기본 0)
 mgpy $PR/d1_clip.py --out $OUT/clip --dirs $NAME=$FE/out/$NAME/render_R2
 echo "BASE_EVAL $NAME"; grep -E '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)\s' $FE/out/$NAME/values.txt
