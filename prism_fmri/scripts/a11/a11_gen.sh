@@ -17,7 +17,7 @@ mkdir -p $A/in $A/gen $A/eval $A/logs $A/qual
 [ -f $FT ] || { echo "없음 $FT"; exit 1; }
 $W/venv/bin/python - $ST $A/in/steer_fine_s1.json <<'P'
 import sys, json
-d = json.load(open(sys.argv[1])); o = {k: {**v, 'branches': [b for b in v['branches'] if 'light-colored' not in b['plus']]} for k, v in d.items()}
+d = json.load(open(sys.argv[1])); o = {k: {**v, 'branches': [{kk: vv for kk, vv in b.items() if kk != 'ortho_to'} for b in v['branches'] if 'light-colored' not in b['plus']]} for k, v in d.items()}   # ortho_to는 지운 밝기 쌍(1번)을 가리켜서 뺌 (12-16 16:00 c_s42 첫 두 번 KeyError)
 assert all(len(v['branches']) == 1 and 'fine surface' in v['branches'][0]['plus'] for v in o.values()); json.dump(o, open(sys.argv[2], 'w'), indent=0); print('세밀함 쌍만', len(o))
 P
 mkdir -p $A/in/occ_s42; for d in $G0/*/; do u=$(basename $d); ln -sf $d/occ.npy $A/in/occ_s42/$u.npy; done
