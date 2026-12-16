@@ -78,6 +78,8 @@ for j, bi in enumerate(BIDX): flow.blocks[bi].register_forward_hook(mk_hook(j))
 import torch.utils.checkpoint as _ck
 for b in flow.blocks:
     _f = b.forward; b.forward = (lambda f: (lambda *x, **k: _ck.checkpoint(f, *x, use_reentrant=False, **k)))(_f)
+for b in dec.blocks:   # 21:17 렌더판 OOM(옆 L_FM 학습과 합쳐 32 GB 넘음) → GS 디코더 블록도 checkpointing
+    _f = b.forward; b.forward = (lambda f: (lambda *x, **k: _ck.checkpoint(f, *x, use_reentrant=False, **k)))(_f)
 tex = Tex(a.app_npz); Z = np.load(a.app_npz); APP = {str(k).split('/')[-1]: Z['app'][i].astype(np.float32) for i, k in enumerate(Z['keys']) if Z['ok'][i]}
 B1 = json.load(open(f'{a.p1}/p1_b.json')); YAWS = [B1['align']['best_offset'] + B1['align']['best_sign'] * 60 * k for k in range(6)]
 EX, IN = render_utils.yaw_pitch_r_fov_to_extrinsics_intrinsics([float(np.deg2rad(y)) for y in YAWS], [float(np.deg2rad(30))] * 6, 1.5, 56)
