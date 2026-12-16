@@ -36,6 +36,7 @@ p.add_argument('--slat_t0', type=float, default=1.0)   # < 1이면 외형 단계
 p.add_argument('--names', default='')   # gscheck: 이 목록의 이름만
 p.add_argument('--slat_text', default='')   # 외형 = 텍스트판, {이름: 문장} json
 p.add_argument('--text_model', default='microsoft/TRELLIS-text-base')
+p.add_argument('--txt_ft', default='')   # 12-16 A11: 텍스트판 2단계 외형 flow(slat_flow_txt_dit_B)에 LoRA 합친 가중치(a11_train.py ft_*.pt, 키 blocks.N.cross_attn.to_q · to_kv.weight) 덮어씀. 기본 = 원래 가중치
 p.add_argument('--slat_mix', default='')   # 12-03 A-7 (받은 문서 Appearance 방식): {이름: {"plus": 문장, "minus": 문장, "w": π⁺ − π⁻}} → 외형 단계 조건 = m + w·d (m = (c⁺ + c⁻)/2, d = (c⁺ − c⁻)/2, c = 텍스트 인코더 토큰열 77개 그대로), neg_cond는 TRELLIS 그대로(null_cond). --slat_text와 같이, 없는 이름은 종전 문장
 p.add_argument('--slat_steer', default='')   # 11-28 V-8 ㉥ (SemanticSlider3D식 속도 차이 조향, --slat_text와 같이): {이름: {"plus": 문장, "minus": 문장, "alpha": α}}
 p.add_argument('--ss_ft', default='')   # 12-01 G-1b: 형상 flow(sparse_structure_flow_model)에 미세조정 가중치(v4_train.py ft_*.pt, cross-attention + norm2) 덮어씀. 기본 = 원래 가중치
@@ -146,6 +147,13 @@ if a.slat_text:
     from trellis.pipelines import TrellisTextTo3DPipeline
     PROMPT = json.load(open(a.slat_text, encoding='utf-8'))
     TP = TrellisTextTo3DPipeline.from_pretrained(a.text_model); TP.cuda()
+    if a.txt_ft:   # A11: 텍스트판 외형 flow에 범주 LoRA 합친 가중치
+        _ft = TP.models['slat_flow_model']; _sdt = _ft.state_dict(); _w = torch.load(a.txt_ft, map_location='cpu'); _hit = {}
+        for _k, _v in _w.items():
+            assert _k in _sdt and _sdt[_k].shape == _v.shape, f'텍스트판 외형 flow에 없는 키 / 모양 다름: {_k}'
+            _hit[_k] = _v.to(_sdt[_k].dtype)
+        _dt = sum(float((_sdt[k].float().cpu() - v.float()).abs().mean()) for k, v in _hit.items()) / len(_hit)
+        _ft.load_state_dict(_hit, strict=False); print('A11 텍스트판 외형 LoRA', a.txt_ft, '| 바꾼 키', len(_hit), '/', len(_sdt), '| 원래와 평균 차', round(_dt, 6), flush=True)
     same = {k: bool(np.allclose(np.array(pipe.slat_normalization[k]), np.array(TP.slat_normalization[k]))) for k in ('mean', 'std')}
     dec = {k: bool(all(torch.equal(x, y) for x, y in zip(pipe.models[k].state_dict().values(), TP.models[k].state_dict().values()))) for k in pipe.models if k.startswith('slat_decoder') and k in TP.models}
     print('텍스트판', a.text_model, '| SLat 정규화 같음', same, '| 디코더 같음', dec, '| sampler', TP.slat_sampler_params, '| 문장', len(PROMPT), flush=True)
