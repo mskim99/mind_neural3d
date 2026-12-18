@@ -26,7 +26,15 @@ from PIL import Image
 from trellis.pipelines import TrellisTextTo3DPipeline
 from trellis import models as TM
 from trellis.utils import render_utils
-from g30_occ import official, tr
+tr = lambda g: np.flip(g.transpose(0, 2, 1), axis=1).copy()   # g30_occ.py와 같음 (그 파일은 import하면 본문이 돌아 복사)
+def official(f):   # g30_occ.official과 같음: 공식 TRELLIS voxelize (bbox 중심, 가장 긴 변 1, Open3D 1/64)
+    import open3d as o3d, trimesh
+    m = trimesh.load(f, file_type='obj', force='mesh', process=False)
+    v = np.asarray(m.vertices, np.float64); lo, hi = v.min(0), v.max(0); v = np.clip((v - (lo + hi) / 2) / (hi - lo).max(), -0.5 + 1e-6, 0.5 - 1e-6)
+    mm = o3d.geometry.TriangleMesh(o3d.utility.Vector3dVector(v), o3d.utility.Vector3iVector(np.asarray(m.faces, np.int32)))
+    vg = o3d.geometry.VoxelGrid.create_from_triangle_mesh_within_bounds(mm, voxel_size=1 / 64, min_bound=(-0.5, -0.5, -0.5), max_bound=(0.5, 0.5, 0.5))
+    idx = np.array([x.grid_index for x in vg.get_voxels()]); g = np.zeros((64, 64, 64), bool); g[idx[:, 0], idx[:, 1], idx[:, 2]] = True
+    return g
 HUB = os.path.join(os.environ.get('HF_HOME', ''), 'hub')
 TROOT = os.path.dirname(sorted(glob.glob(f'{HUB}/models--microsoft--TRELLIS-text-base/snapshots/*/pipeline.json'))[-1])
 CK = os.path.join(os.path.dirname(sorted(glob.glob(f'{HUB}/models--microsoft--TRELLIS-image-large/snapshots/*/pipeline.json'))[-1]), 'ckpts')
