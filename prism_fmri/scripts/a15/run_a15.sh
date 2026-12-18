@@ -13,7 +13,7 @@ mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=
 ts() { date '+%m-%d %H:%M:%S'; }
 MODE=$1; S=$2
 if [ $MODE = base ]; then
-  G0=$3; YS=$4; A=$W/prism_a15/s$S; mkdir -p $A/k $A/in $A/logs
+  G0=$3; YS=$4; A=${AD:-$W/prism_a15/s$S}; NB=${NM:-A15_nb_s$S}; mkdir -p $A/k $A/in $A/logs   # 12-18 A14 S3: AD(작업 폴더) · NM(평가 이름) 주면 그쪽으로
   T=$($PY -c "import json, numpy as np; print(round(float(np.mean(list(json.load(open('$W/prism_a12/k/bright_gt130.json')).values()))), 3))")
   echo "=== A15 ① 피험자 $S 시작 $(ts) | 입력 $G0 | yawsel $YS | 목표 $T | 최대 $MAXIT회"
   [ "$(ls $G0/*/*.glb | wc -l)" = 104 ] || { echo "입력 GLB 104개 아님 — 멈춤"; exit 1; }
@@ -35,8 +35,8 @@ if [ $MODE = base ]; then
     $PY -c "import json, numpy as np, sys; b=np.array(list(json.load(open('$BIN')).values())); sys.exit(0 if (abs(b - $T) < 3).all() else 1)" && { echo "IT|$it|모두 목표 ±3 안 — 멈춤"; break; }
   done
   echo $LAST > $A/LAST
-  GLB=$A/glbb$LAST TOK=x NAME=A15_nb_s$S OUT=$A/eval_nb YS=$YS EVAL_GPU=0 bash $SD/base/base_eval.sh > $A/logs/eval_nb.log 2>&1
-  echo "EVAL|nb_s$S|$(grep -aE '10way|^CD' $A/logs/eval_nb.log | tr -s ' ' | tr '\n' ' ' | cut -c1-120)|$(ts)"
+  GLB=$A/glbb$LAST TOK=x NAME=$NB OUT=$A/eval_nb YS=$YS EVAL_GPU=0 bash $SD/base/base_eval.sh > $A/logs/eval_nb.log 2>&1
+  echo "EVAL|$NB|$(grep -aE '10way|^CD' $A/logs/eval_nb.log | tr -s ' ' | tr '\n' ' ' | cut -c1-120)|$(ts)"
   if [ "$5" = b0 ]; then GLB=$G0 TOK=x NAME=A15_b0_s$S OUT=$A/eval_b0 YS=$YS EVAL_GPU=0 bash $SD/base/base_eval.sh > $A/logs/eval_b0.log 2>&1
     echo "EVAL|b0_s$S|$(grep -aE '10way|^CD' $A/logs/eval_b0.log | tr -s ' ' | tr '\n' ' ' | cut -c1-120)|$(ts)"; fi
   echo "=== A15_BASE_DONE s$S $(ts) | 최종 glbb$LAST"

@@ -72,6 +72,8 @@ p.add_argument('--occ_in', default='')   # 12-09 G-20s: <폴더>/<이름>.npy(pa
 p.add_argument('--slat_dense_noise', type=int, default=0)   # 12-12 G-30: 1이면 외형 단계 noise를 물체 seed의 조밀한 noise [C, 64, 64, 64](CPU Generator)에서 칸 위치로 뽑음 → 좌표 종류가 달라도 같은 칸은 같은 noise (텍스트판 --slat_text 경로만)
 p.add_argument('--save_raw', type=int, default=0)   # 12-12 G-30: 1이면 to_glb 전 메시 디코더 출력 그대로(같은 z-up → y-up 회전만)를 <od>/<이름>_raw.ply로도 저장
 p.add_argument('--app_seed', type=int, default=-1)   # 12-09 G-20s: ≥ 0이면 1단계가 끝난 뒤 외형 단계 직전에 torch.manual_seed(app_seed) 후 1단계 크기 CPU noise [1, C, R³]를 한 번 뽑아 버림 → 외형 noise가 'seed = app_seed로 처음부터 돌린 생성'과 같은 무작위 수에서 시작
+p.add_argument('--a14_film', default='')   # 12-18 A14 S3: 텍스트판 외형 flow에 A14 FiLM(a14_s1_train.py film_best.pt) — 외형 단계 v = (TRELLIS CFG 그대로) + s_A · (v_c,A켬 − v_c,A끔), a = --a14_a의 그 물체 [s₁, s₂] (a14_s1_eval.py와 같은 조건별 CFG). 조향과 같이 쓰지 않음
+p.add_argument('--a14_a', default=''); p.add_argument('--a14_sA', type=float, default=4.0)
 p.add_argument('--ss_rng', type=int, default=0)   # gen --ss_z (11-25, V-4c): 1이면 seed 뒤에 형상 단계가 쓰는 CPU noise [1, 8, 16³]를 한 번 뽑아 버림 → 외형 단계 noise가 --pred 경로와 같은 무작위 수에서 시작
 p.add_argument('--img_sigma', type=float, default=3.0)   # V-18b op: blur = 가우시안 σ px, sharp = unsharp mask (같은 σ, 150 %) — 원본 1024² 프레임에서 (추정 기본값)
 p.add_argument('--model', default='')   # 비우면 HF 캐시의 TRELLIS-image-large 스냅샷 폴더를 직접 씀 (오프라인)
@@ -182,6 +184,37 @@ if a.slat_steer or a.steer_runs:
     from trellis.pipelines.samplers import FlowEulerSampler as _FES
     _smp = TP.slat_sampler; _base_inf = type(_smp)._inference_model
     print('조향', len(STEER), '| sampler', type(_smp).__name__, flush=True)
+A14F = None
+if a.a14_film:   # 12-18 A14 S3
+    import json as _js, torch.nn as _nn
+    assert TP is not None and not (a.slat_steer or a.steer_runs or MIX or a.txt_ft), '--a14_film은 --slat_text와 같이, 조향 · 섞기 · txt_ft 없이'
+    from trellis.pipelines.samplers import FlowEulerSampler as _FES
+    _ck = torch.load(a.a14_film, map_location='cpu'); _hid = _ck['args'].get('hid', 128)
+    A14F = _nn.ModuleList([_nn.Sequential(_nn.Linear(2, _hid), _nn.SiLU(), _nn.Linear(_hid, 2 * 768)) for _ in _ck['blocks']]); A14F.load_state_dict({k[4:]: v for k, v in _ck['film'].items()}); A14F.cuda().eval()
+    A14A = _js.load(open(a.a14_a)); A14C = {'gb': None}; _fl = TP.models['slat_flow_model']
+    def _a14_hook(j):
+        def hook(mod, inp, out):
+            gb = A14C['gb']
+            if gb is None: return out
+            g, b = gb[j].chunk(2, -1); return out.replace(out.feats * (1 + g.to(out.feats.dtype)) + b.to(out.feats.dtype))
+        return hook
+    for _j, _bi in enumerate(_ck['blocks']): _fl.blocks[_bi].register_forward_hook(_a14_hook(_j))
+    _smp = TP.slat_sampler; _a14_base = type(_smp)._inference_model
+    print('A14 FiLM', a.a14_film, '| 블록', _ck['blocks'], '| s_A', a.a14_sA, '| a', len(A14A), '| sampler', type(_smp).__name__, flush=True)
+def set_a14(name):
+    if A14F is None: return
+    _smp.__dict__.pop('_inference_model', None)
+    assert name in A14A, f'A14 a 없음 {name}'
+    with torch.no_grad(): gb = [m(torch.tensor(A14A[name], dtype=torch.float32, device='cuda')[None]) for m in A14F]
+    def inf(model, x_t, t, cond, **kw):
+        v = _a14_base(_smp, model, x_t, t, cond, **kw)
+        kw2 = {k: x for k, x in kw.items() if k not in ('neg_cond', 'cfg_strength', 'cfg_interval')}
+        vc = _FES._inference_model(_smp, model, x_t, t, cond, **kw2)
+        A14C['gb'] = gb
+        try: vca = _FES._inference_model(_smp, model, x_t, t, cond, **kw2)
+        finally: A14C['gb'] = None
+        return v + (vca - vc) * a.a14_sA
+    _smp._inference_model = inf
 import json
 NLOG = open(os.environ['STEER_NORM_LOG'], 'a') if os.environ.get('STEER_NORM_LOG') else None
 IMGC = {}
@@ -445,7 +478,7 @@ else:
         else:
             (cond, cond2), z = load_conds(name), None
         if cond2 is None: print('외형 토큰 없음', name, flush=True); continue
-        set_steer(name); CUR['name'] = name
+        set_steer(name); set_a14(name); CUR['name'] = name
         torch.manual_seed(SEEDMAP.get(name, a.seed))
         if a.ss_z and a.ss_rng:   # TRELLIS sample_sparse_structure: torch.randn(n, C, R, R, R) (CPU) → .to(device)와 같은 소비
             _fm = pipe.models['sparse_structure_flow_model']; torch.randn(1, _fm.in_channels, _fm.resolution, _fm.resolution, _fm.resolution)
