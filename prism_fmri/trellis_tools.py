@@ -74,6 +74,7 @@ p.add_argument('--save_raw', type=int, default=0)   # 12-12 G-30: 1이면 to_glb
 p.add_argument('--app_seed', type=int, default=-1)   # 12-09 G-20s: ≥ 0이면 1단계가 끝난 뒤 외형 단계 직전에 torch.manual_seed(app_seed) 후 1단계 크기 CPU noise [1, C, R³]를 한 번 뽑아 버림 → 외형 noise가 'seed = app_seed로 처음부터 돌린 생성'과 같은 무작위 수에서 시작
 p.add_argument('--a14_film', default='')   # 12-18 A14 S3: 텍스트판 외형 flow에 A14 FiLM(a14_s1_train.py film_best.pt) — 외형 단계 v = (TRELLIS CFG 그대로) + s_A · (v_c,A켬 − v_c,A끔), a = --a14_a의 그 물체 [s₁, s₂] (a14_s1_eval.py와 같은 조건별 CFG). 조향과 같이 쓰지 않음
 p.add_argument('--a14_a', default=''); p.add_argument('--a14_sA', type=float, default=4.0)
+p.add_argument('--snap_only', type=int, default=0)   # 12-18 A14 S3: 1이면 GLB 내보내기(to_glb) 없이 --snap 그림 · 점유만 (끝난 표시 = <od>/snap.done)
 p.add_argument('--ss_rng', type=int, default=0)   # gen --ss_z (11-25, V-4c): 1이면 seed 뒤에 형상 단계가 쓰는 CPU noise [1, 8, 16³]를 한 번 뽑아 버림 → 외형 단계 noise가 --pred 경로와 같은 무작위 수에서 시작
 p.add_argument('--img_sigma', type=float, default=3.0)   # V-18b op: blur = 가우시안 σ px, sharp = unsharp mask (같은 σ, 150 %) — 원본 1024² 프레임에서 (추정 기본값)
 p.add_argument('--model', default='')   # 비우면 HF 캐시의 TRELLIS-image-large 스냅샷 폴더를 직접 씀 (오프라인)
@@ -471,7 +472,7 @@ else:
       else: files = files0
       for i, f in enumerate(files):
         name = os.path.basename(f)[:-4]; od = f'{a.out}/{name}'
-        if os.path.exists(f'{od}/{name}.glb') or (a.ss_only and os.path.exists(f'{od}/occ.npy')): continue
+        if os.path.exists(f'{od}/{name}.glb') or (a.ss_only and os.path.exists(f'{od}/occ.npy')) or (a.snap_only and os.path.exists(f'{od}/snap.done')): continue
         t1 = time.time()
         if a.ss_z:
             cond, cond2, z = None, PROMPT.get(name), torch.from_numpy(np.load(f)).float().cuda()[None]
@@ -494,8 +495,9 @@ else:
         if a.save_raw:   # G-30: 원시 메시 (to_glb 전, 같은 z-up → y-up 회전만)
             import trimesh as _tm; _m = outs['mesh'][0]
             _tm.Trimesh(_m.vertices.cpu().numpy() @ np.array([[1, 0, 0], [0, 0, -1], [0, 1, 0]]), _m.faces.cpu().numpy(), process=False).export(f'{od}/{name}_raw.ply')
-        glb = postprocessing_utils.to_glb(outs['gaussian'][0], outs['mesh'][0], simplify=0.95, texture_size=1024, verbose=False)
-        glb.export(f'{od}/{name}.glb')
+        if not a.snap_only:
+            glb = postprocessing_utils.to_glb(outs['gaussian'][0], outs['mesh'][0], simplify=0.95, texture_size=1024, verbose=False)
+            glb.export(f'{od}/{name}.glb')
         if a.snap:   # 12-07 Q-1: TRELLIS 자체 Gaussian 렌더(텍스처 있음) — 방위 a.snap(도) · 고도 a.snap_el · 거리 a.snap_r · FOV a.snap_fov → <od>/{0,1,…}.png (흰 배경), 방향 보정 없음
             _els = [float(v) for v in a.snap_els.split(',')] if a.snap_els else [a.snap_el] * len(a.snap.split(','))
             ex_, in_ = render_utils.yaw_pitch_r_fov_to_extrinsics_intrinsics([float(np.deg2rad(float(v))) for v in a.snap.split(',')], [float(np.deg2rad(v)) for v in _els], a.snap_r, a.snap_fov)
@@ -513,5 +515,6 @@ else:
         if a.ss_z:
             snap = render_utils.render_snapshot(outs['gaussian'][0], resolution=384, bg_color=(1, 1, 1), verbose=False)['color']
             Image.fromarray(np.concatenate([np.asarray(s) for s in snap[:2]], 1).astype(np.uint8)).save(f'{od}/{name}_snap.png')
+        if a.snap_only: open(f'{od}/snap.done', 'w').close()
         print(f'[gen {i + 1}/{len(files)}] {name} {time.time() - t1:.1f}s', flush=True)
     print('GEN_DONE', flush=True)
