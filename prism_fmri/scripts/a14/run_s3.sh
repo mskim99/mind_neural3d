@@ -32,7 +32,8 @@ gen() {   # gen <세트 이름> <피험자> <시드> [추가] — 시드 42만 G
   echo "GEN|$n|$(ndone $O $s) / 104|$(grep -a -m1 -E 'Error|Traceback' $A/logs/s3_gen_$n.log)|$(ts)"; }
 occcmp() {   # occcmp <새 폴더> <기존 폴더> → 같은 점유 수
   local same=0; for d in $1/*/; do u=$(basename $d); [ -f $2/$u/occ.npy ] && [ "$(md5sum < $d/occ.npy)" = "$(md5sum < $2/$u/occ.npy)" ] && same=$((same + 1)); done; echo $same; }
-for s in 42 43 44; do for k in 1 6 8; do
+SEEDS=${SEEDS:-42}   # 12-18 17:49 사용자: 시드 42 하나만 (43 · 44 철회)
+for s in $SEEDS; do for k in 1 6 8; do
   b=base_s${k}_$s; gen $b $k $s --ss_ft ${FT[$k]} --slat_steer $W/prism_s3/s$k/steer.json --save_occ 1
   mkdir -p $S3/occ/$b; for d in $G/$b/*/; do u=$(basename $d); [ -f $d/occ.npy ] && ln -sf $d/occ.npy $S3/occ/$b/$u.npy; done
   [ -n "${OLD[${k}_$s]}" ] && echo "OCC|$b|기존 Base와 같은 점유 $(occcmp $G/$b ${OLD[${k}_$s]}) / 104|${OLD[${k}_$s]}"
@@ -41,7 +42,7 @@ for s in 42 43 44; do for k in 1 6 8; do
 done
   [ $s = 42 ] && { $PY $A/code/prism_fmri/a14_s3_ana.py --G $G --app_npz $W/prism_a9/app_target_global.npz --frames $W/data/shape_targets/frames --test_list $W/data/fMRI-Shape/annotations/core_test_list.txt --seeds 42 --out $S3/ana_s42.json 2>&1 | grep -aE "^\[|DONE|Error"; }
 done
-$PY $A/code/prism_fmri/a14_s3_ana.py --G $G --app_npz $W/prism_a9/app_target_global.npz --frames $W/data/shape_targets/frames --test_list $W/data/fMRI-Shape/annotations/core_test_list.txt --out $S3/ana.json 2>&1 | grep -aE "^\[|DONE|Error"
+[ "$SEEDS" != 42 ] && $PY $A/code/prism_fmri/a14_s3_ana.py --G $G --app_npz $W/prism_a9/app_target_global.npz --frames $W/data/shape_targets/frames --test_list $W/data/fMRI-Shape/annotations/core_test_list.txt --seeds $(echo $SEEDS | tr " " ",") --out $S3/ana.json 2>&1 | grep -aE "^\[|DONE|Error"
 echo "=== A14_S3_GEN_DONE $(ts)"
 # 2. 시드 42 밝기 후처리 · 8지표
 AD=$S3/pp/base_s6 NM=A14S3_base_s6 bash $SD/a15/run_a15.sh base 6 $G/base_s6_42 ${YS[6]} 2>&1 | grep -aE "^(===|IT|EVAL)"
