@@ -6,7 +6,7 @@
 # 사용: bash run_a15.sh base <k> <입력 GLB 폴더> <yawsel.json> [b0]   (b0 = 보정 전 GLB도 5090에서 8지표)
 #       bash run_a15.sh mpp <k>   (prism_e1/shape_sub0<k>.tar 풀고 평가)
 SD=$(cd "$(dirname "$0")/.." && pwd); source $SD/common.sh > /dev/null || exit 1
-export CUDA_VISIBLE_DEVICES=0
+export CUDA_VISIBLE_DEVICES=${GPU:-0}   # 12-18 A13: GPU 1은 사용자가 GPU=1로 직접 실행
 PY=$W/venv/bin/python; K=$PR/a12_glbk.py; MAXIT=${MAXIT:-3}
 F=/home/oem/jhj/fair_eval; export FE=$F/fair_eval FE_PY=$F/venv/bin/python FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender TORCH_HOME=$F/torch_home FE_WORKERS=${FE_WORKERS:-6}
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python "$@"); }
@@ -35,9 +35,9 @@ if [ $MODE = base ]; then
     $PY -c "import json, numpy as np, sys; b=np.array(list(json.load(open('$BIN')).values())); sys.exit(0 if (abs(b - $T) < 3).all() else 1)" && { echo "IT|$it|모두 목표 ±3 안 — 멈춤"; break; }
   done
   echo $LAST > $A/LAST
-  GLB=$A/glbb$LAST TOK=x NAME=$NB OUT=$A/eval_nb YS=$YS EVAL_GPU=0 bash $SD/base/base_eval.sh > $A/logs/eval_nb.log 2>&1
+  GLB=$A/glbb$LAST TOK=x NAME=$NB OUT=$A/eval_nb YS=$YS EVAL_GPU=${GPU:-0} bash $SD/base/base_eval.sh > $A/logs/eval_nb.log 2>&1
   echo "EVAL|$NB|$(grep -aE '10way|^CD' $A/logs/eval_nb.log | tr -s ' ' | tr '\n' ' ' | cut -c1-120)|$(ts)"
-  if [ "$5" = b0 ]; then GLB=$G0 TOK=x NAME=A15_b0_s$S OUT=$A/eval_b0 YS=$YS EVAL_GPU=0 bash $SD/base/base_eval.sh > $A/logs/eval_b0.log 2>&1
+  if [ "$5" = b0 ]; then GLB=$G0 TOK=x NAME=A15_b0_s$S OUT=$A/eval_b0 YS=$YS EVAL_GPU=${GPU:-0} bash $SD/base/base_eval.sh > $A/logs/eval_b0.log 2>&1
     echo "EVAL|b0_s$S|$(grep -aE '10way|^CD' $A/logs/eval_b0.log | tr -s ' ' | tr '\n' ' ' | cut -c1-120)|$(ts)"; fi
   echo "=== A15_BASE_DONE s$S $(ts) | 최종 glbb$LAST"
 elif [ $MODE = mpp ]; then
