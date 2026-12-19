@@ -6,7 +6,7 @@
 import json, argparse, sys, numpy as np
 p = argparse.ArgumentParser(); p.add_argument('--out', required=True); a = p.parse_args()
 FE = '/home/oem/jhj/fair_eval/fair_eval'
-FULL = {k: (f'A14S3_a14_s{k}' if k in '168' else f'A19_full_s{k}') for k in '1235678'}
+FULL = {k: (f'A14S3_a14_s{k}' if k in '168' else f'A19_x_full_s{k}' if k in '235' else f'A19_full_s{k}') for k in '1235678'}   # 12-19 배분 변경: 2 · 3 · 5 전체 = 4090 생성 GLB를 5090에서 평가(A19_x_full_s<k>)
 BASE = {k: ('a12_Rnb' if k == '1' else f'A15_nb_s{k}') for k in '1235678'}
 KEYS = ['R2|2way', 'R2|10way', 'R2|PSNR', 'CD']
 def vals(n): d = dict(l.rstrip('\n').split('\t')[:2] for l in open(f'{FE}/out/{n}/values.txt') if '\t' in l); return {k: float(d[k]) for k in KEYS}

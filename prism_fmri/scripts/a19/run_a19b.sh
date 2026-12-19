@@ -18,6 +18,7 @@ OFF168=""; for c in noA noS noP; do for k in 1 6 8; do OFF168="$OFF168 ${c}_s$k"
 X="x_full_s2 x_full_s3 x_full_s5"; XO=""; for c in noA noS noP; do for k in 2 3 5; do XO="$XO x_${c}_s$k"; done; done
 OFF7="noA_s7 noS_s7 noP_s7"
 if [ $G = 0 ]; then ORDER="full_s7 $X $OFF7 $XO $OFF168"; else ORDER="$OFF168 $OFF7 $X $XO"; fi
+[ "${XONLY:-0}" = 1 ] && ORDER="$X $XO"   # 12-19 18:55: 기존 작업자(run_a19.sh)가 7 · 1 · 6 · 8 생성을 그대로 하므로 이 작업자는 받은 GLB 평가(x_)와 관문만
 echo "=== A19 작업자 GPU $G 시작 $(ts) | 코드 $(cat $A/code/COMMIT) | FiLM $(md5sum < $FILM | cut -c1-8) · s_A $SA | 순서 $ORDER"
 gated() { case $1 in no?_s[2357]|x_no?_s[235]) return 0;; *) return 1;; esac; }
 ready() { case $1 in x_*) [ -f $A/ext/${1#x_}/READY ] && [ "$(ls $A/ext/${1#x_}/*/*.glb 2>/dev/null | wc -l)" = 104 ];; *) return 0;; esac; }
@@ -42,7 +43,7 @@ while true; do
   done
   if [ -z "$P" ]; then [ $WAIT = 1 ] && { sleep 300; continue; }; break; fi
   echo "$G $(ts)" > $Q/$P.claim/info; echo "JOB|$P|시작|GPU $G|$(ts)"
-  if [[ $P == x_* ]]; then GD=$A/ext/${P#x_}; NMP=${P#x_}; else gen $P; GD=$A/gen/$P; NMP=$P; fi
+  if [[ $P == x_* ]]; then GD=$A/ext/${P#x_}; NMP=$P; else gen $P; GD=$A/gen/$P; NMP=$P; fi
   if [ "$(ls $GD/*/*.glb 2>/dev/null | wc -l)" = 104 ]; then
     k=${P##*_s}; AD=$A/pp/$P NM=A19_$NMP GPU=$G bash $SD/a15/run_a15.sh base $k $GD ${YS[$k]} 2>&1 | grep -aE "^(===|IT|EVAL)"
     [ -f /home/oem/jhj/fair_eval/fair_eval/out/A19_$NMP/values.txt ] && touch $Q/$P.done && echo "JOB|$P|끝|GPU $G|$(ts)"
