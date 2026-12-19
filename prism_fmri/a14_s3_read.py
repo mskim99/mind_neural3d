@@ -67,5 +67,6 @@ for sub in a.subs.split(','):
         if yt is not None: info[f's{j + 1}'].update({'test_r_all': float(np.corrcoef(pv, yt[:, j])[0, 1]), 'test_r_within_gt': rwithin(pv, yt[:, j], ct)})
     T = {u: P[i] for i, u in enumerate(tu)}; pc = {u: PC[u] for u in tu}
     dump(f'cx{sn}_true', T); dump(f'cx{sn}_shuf', shuffle(T, tu, pc)); INFO[f'cx{sn}'] = info
+    dump(f'cx{sn}_mean', {u: np.zeros(2) for u in tu})   # 12-19 A19 Appearance 끔: train 평균 a = OOF 표준화 기준 train 평균 = 0 (상수)
     print(f'[cx{sn}] 맞춤 {len(FK)} · test {len(TK)} | ' + ' | '.join(f's{j} λ {info[f"s{j}"]["lam"]} cv {info[f"s{j}"]["cv_r_fit"]:.3f} test r {info[f"s{j}"].get("test_r_all", float("nan")):.3f} (GT 범주 안 {info[f"s{j}"].get("test_r_within_gt", float("nan")):.3f})' for j in (1, 2)), flush=True)
 json.dump(INFO, open(f'{a.out}/read.json', 'w'), indent=1); print('A14_S3_READ_DONE', flush=True)
