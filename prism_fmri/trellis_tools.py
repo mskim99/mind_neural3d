@@ -82,7 +82,7 @@ a = p.parse_args()
 
 if a.mode == 'gen':   # 11-28: 생성(약 18 GB)과 평가 텍스처 지표(LPIPS 약 13 GB)를 GPU 0에서 한 번에 하나만 — 같은 잠금 파일 + 잠근 뒤 남은 메모리 확인 (메모리만 보면 둘이 동시에 시작해 OOM)
     import fcntl, subprocess
-    _lk = open(os.environ.get('GEN_LOCK', '/home/oem/jhj/MinD-3D++/gpu_heavy.lock'), 'w'); fcntl.flock(_lk, fcntl.LOCK_EX)   # 11-30 V-18 갈래 동시 실행: GEN_LOCK로 갈래마다 다른 잠금 파일 (Pro6000 96 GB, 남은 메모리 확인은 그대로)
+    _lk = open(os.environ.get('GEN_LOCK', '/home/oem/jhj/MinD-3D++/gpu_heavy.lock' if os.environ.get('CUDA_VISIBLE_DEVICES', '0') in ('', '0') else f"/home/oem/jhj/MinD-3D++/gpu_heavy_gpu{os.environ['CUDA_VISIBLE_DEVICES']}.lock"), 'w'); fcntl.flock(_lk, fcntl.LOCK_EX)   # 11-30 V-18 갈래 동시 실행: GEN_LOCK로 갈래마다 다른 잠금 파일 (Pro6000 96 GB, 남은 메모리 확인은 그대로)  # 12-19 A19: GPU 0 말고는 GPU별 잠금 (두 GPU 생성이 서로 기다리지 않게)
     _dev = os.environ.get('CUDA_VISIBLE_DEVICES', '0').split(',')[0]
     while int(subprocess.check_output(['nvidia-smi', '-i', _dev, '--query-gpu=memory.free', '--format=csv,noheader,nounits']).split()[0]) < 19000: time.sleep(20)
 
