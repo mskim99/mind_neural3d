@@ -40,7 +40,7 @@ for k in '$SUBS'.split():
 EOF
 # ④ Base 점유 링크 (A14 S3 occ 폴더와 같은 <이름>.npy 형식)
 for k in $SUBS; do mkdir -p $A/occ/s$k
-  if [ -f ${OCC0[$k]}/$(ls ${OCC0[$k]} | head -1) ]; then for f in ${OCC0[$k]}/*.npy; do ln -sf $(readlink -f $f) $A/occ/s$k/; done
+  if [ -f ${OCC0[$k]}/$(ls ${OCC0[$k]} | head -1) ]; then for f in ${OCC0[$k]}/*.npy; do ln -sf $(readlink -f $f) $A/occ/s$k/$(basename $f); done
   else for d in ${OCC0[$k]}/*/; do ln -sf $d/occ.npy $A/occ/s$k/$(basename $d).npy; done; fi
   echo "OCC|s$k|$(ls $A/occ/s$k/*.npy | wc -l) / 104"
 done
