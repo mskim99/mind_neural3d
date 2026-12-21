@@ -18,6 +18,7 @@ p = argparse.ArgumentParser()
 for k in ('repo', 'data_root', 'ckpt', 'prism', 'app_npz', 'tgt', 'out'): p.add_argument('--' + k, required=True)
 p.add_argument('--srcs', default='sub-0002,sub-0003,sub-0005,sub-0006,sub-0007,sub-0008')
 p.add_argument('--units', default='ap:sub-0009:core_test_list,apac:sub-0011:apac_sub0011_list,s2:sub-0002:core_test_list,s3:sub-0003:core_test_list,s5:sub-0005:core_test_list,s6:sub-0006:core_test_list,s7:sub-0007:core_test_list,s8:sub-0008:core_test_list')
+p.add_argument('--level', default='mixed', choices=['mixed', 'vit'])   # 12-22 06:2x: 보정을 거는 자리. mixed = SV Encoder 출력(인계 정의), vit = ViT 인코더 출력(feat_norm 앞) — 이 모델은 Semantic이 ViT 토큰 선형 경로(vit_lin 32)로 주로 가서 Mixed 보정이 범주 · 토큰에 거의 안 닿음
 p.add_argument('--bs', type=int, default=8); p.add_argument('--nboot', type=int, default=5000); p.add_argument('--swap', type=int, default=1)
 a = p.parse_args(); sys.path.insert(0, a.prism); sys.path.insert(0, '.'); dev = 'cuda'; os.makedirs(a.out, exist_ok=True); t0 = time.time()
 from prism import build_from_ckpt
@@ -31,9 +32,15 @@ model = build_from_ckpt(ck, a.repo).cuda().eval(); assert model.feat_norm; si = 
 MU0, SD0 = model.feat_mu[si].clone(), model.feat_sd[si].clone()
 HOOK = {'fn': None}; CAP = {}
 def hk(m, i, o):
-    if HOOK['fn'] is not None: o = HOOK['fn'](o.float()).to(o.dtype)
+    if a.level == 'mixed' and HOOK['fn'] is not None: o = HOOK['fn'](o.float()).to(o.dtype)
     CAP['m'] = o.detach(); return o
 model.shared.register_forward_hook(hk)
+ENC0 = model.encode_frames
+def enc_hk(x, sb):   # level vit: ViT 인코더 출력 [B, T, 257, D] (feat_norm 앞)
+    o = ENC0(x, sb)
+    if a.level == 'vit' and HOOK['fn'] is not None: o = HOOK['fn'](o.float()).to(o.dtype)
+    CAP['v'] = o.detach(); return o
+model.encode_frames = enc_hk
 have = lambda sub, k: os.path.exists(os.path.join(a.data_root, sub, 'npy_data', k + '.npy'))
 load = lambda sub, ks: torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, sub, 'npy_data', k + '.npy')).astype(np.float32)[FR] for k in ks])).cuda()
 def log(s): print(f'[{time.time() - t0:6.0f}s] {s}', flush=True)
@@ -41,13 +48,14 @@ def log(s): print(f'[{time.time() - t0:6.0f}s] {s}', flush=True)
 @torch.no_grad()
 def run(sub, keys, fn=None, full=False, metr=True):
     """보정 fn을 Mixed에 걸고 전 모델 통과 → 물체별 맞힘 · 1 − cos, 프레임 평균 Mixed [N, 257 · D] (fp16), full이면 Mixed 평균 [T, 257, D]"""
-    HOOK['fn'] = fn; hit, cos, fm = [], [], []; acc = None
+    HOOK['fn'] = fn; hit, cos, fm, fl = [], [], [], []; acc = None
     for i in range(0, len(keys), a.bs):
         ks = keys[i:i + a.bs]; x = load(sub, ks); B = len(ks)
         with torch.autocast('cuda', dtype=torch.bfloat16):
             out = model(x, torch.tensor(FR).expand(B, -1).cuda(), torch.full((B,), si, dtype=torch.long, device=dev))
         m = CAP['m'].float(); fm.append(m.mean(1).flatten(1).half())
-        if full: acc = m.sum(0) if acc is None else acc + m.sum(0)
+        L_ = m if a.level == 'mixed' else CAP['v'].float(); fl.append(L_.mean(1).flatten(1).half())
+        if full: acc = L_.sum(0) if acc is None else acc + L_.sum(0)
         if metr:
             pr = (out['sem_clip'].float() @ model.prototypes.float().t()).argmax(-1).cpu().numpy()
             for j, k in enumerate(ks):
@@ -55,7 +63,7 @@ def run(sub, keys, fn=None, full=False, metr=True):
                 f = os.path.join(a.tgt, 'dino', uid(k) + '.npy')
                 cos.append(float((1 - F.cosine_similarity(out['cond_tokens'][j].float(), torch.from_numpy(np.load(f)).cuda().float(), dim=-1)).mean()) if os.path.exists(f) else np.nan)
     HOOK['fn'] = None
-    return {'hit': np.array(hit), 'cos': np.array(cos), 'fm': torch.cat(fm), 'mean': acc / len(keys) if full else None}
+    return {'hit': np.array(hit), 'cos': np.array(cos), 'fm': torch.cat(fm), 'fl': torch.cat(fl), 'mean': acc / len(keys) if full else None}
 
 @torch.no_grad()
 def own_stats(sub, keys):   # infer_prism.py --own_stats와 같은 식 (프레임 2 ~ 7 각각이 표본)
@@ -63,7 +71,7 @@ def own_stats(sub, keys):   # infer_prism.py --own_stats와 같은 식 (프레�
     for i in range(0, len(keys), 16):
         x = load(sub, keys[i:i + 16])
         with torch.autocast('cuda', dtype=torch.bfloat16):
-            t = model.encode_frames(x, torch.full((len(x),), si, dtype=torch.long, device=dev)).float().flatten(0, 1).double()
+            t = ENC0(x, torch.full((len(x),), si, dtype=torch.long, device=dev)).float().flatten(0, 1).double()
         s1 += t.sum(0); s2 += (t * t).sum(0); n_ += len(t)
     mu = s1 / n_; return mu.float(), ((s2 / n_ - mu * mu).clamp_min(0).sqrt() + 1e-6).float()
 def set_norm(st):
@@ -71,7 +79,7 @@ def set_norm(st):
 
 # ── 피험자 1 train: 평균 · 외형 판독기 (a28_ridge --feat mixed와 같은 식)
 TR = [k for k in lst(f'{AN}/core_train_list.txt') if have('sub-0001', k)]
-r1 = run('sub-0001', TR, full=True, metr=False); X1 = r1['fm']; M1 = r1['mean']; M1fm = M1.mean(0).flatten()   # [T, 257, D] · [257 · D]
+r1 = run('sub-0001', TR, full=True, metr=False); X1 = r1['fm']; XL1 = r1['fl']; M1 = r1['mean']; M1fm = M1.mean(0).flatten()   # [T, 257, D] · [257 · D]
 log(f'피험자 1 train {len(TR)} Mixed')
 TRa = [i for i, k in enumerate(TR) if uid(k) in APP]; yf = np.array([APP[uid(TR[i])] for i in TRa])
 Xa = X1[TRa]; mu_r = Xa.float().mean(0, keepdim=True); xn = F.normalize(Xa.float() - mu_r, dim=-1); Kr = (xn @ xn.t()).double()
@@ -92,9 +100,9 @@ def read_app(fm):
 SRC = a.srcs.split(','); XS, OI, SI, PROTO = [], [], [], {}
 for s in SRC:
     ks = [i for i, k in enumerate(TR) if have(s, k)]; r = run(s, [TR[i] for i in ks], full=True, metr=False)
-    PROTO[s] = r['mean']; c = (r['fm'].float() - r['mean'].mean(0).flatten()).half(); XS.append(c); OI += ks; SI += [s] * len(ks)
+    PROTO[s] = r['mean']; c = (r['fl'].float() - r['mean'].mean(0).flatten()).half(); XS.append(c); OI += ks; SI += [s] * len(ks)
     log(f'P2 원천 {s} {len(ks)}')
-XS = torch.cat(XS); OI = torch.tensor(OI, device=dev); SIa = np.array(SI); Y1c = (X1.float() - M1fm).half()
+XS = torch.cat(XS); OI = torch.tensor(OI, device=dev); SIa = np.array(SI); Y1c = (XL1.float() - M1fm).half(); del XL1
 def mm(A_, B_, ca=1024, cb=1024):   # 큰 fp16 행렬끼리 곱을 조각으로 (fp32)
     o = torch.empty(len(A_), len(B_), device=dev)
     for i in range(0, len(A_), ca):
@@ -163,7 +171,7 @@ def rwithin(x, y, c):
     return float(np.corrcoef(x, y)[0, 1])
 def boot_mean(d, B):
     d = d[~np.isnan(d)]; idx = rng.integers(0, len(d), (B, len(d))); return float(d.mean()), d[idx].mean(1)
-OUT = {'ckpt': a.ckpt, 'srcs': SRC, 'read': RINFO, 'p2_lam': LAMP2, 'p2_cv_cos': dict(zip(map(str, LAM2), cv2)), 'units': {}}
+OUT = {'ckpt': a.ckpt, 'level': a.level, 'srcs': SRC, 'read': RINFO, 'p2_lam': LAMP2, 'p2_cv_cos': dict(zip(map(str, LAM2), cv2)), 'units': {}}
 VS = ['P1a', 'P1b', 'P2', 'P1a_P2']
 pool = {v: {'hit': [], 'cos': []} for v in VS}
 for nm, s, ls in UN:

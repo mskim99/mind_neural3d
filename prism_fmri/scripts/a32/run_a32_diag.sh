@@ -11,6 +11,7 @@ ts() { date '+%m-%d %H:%M:%S'; }
 echo "=== A32 진단 대기 $(ts) | 코드 $(cat $A/code/COMMIT 2>/dev/null) | 인코더 $(md5sum < $CK | cut -c1-8)"
 until grep -aq '^GEN|apac' $WL || grep -aq 'A28NS_END\|멈춤' $WL; do sleep 60; done
 echo "=== A32 진단 시작 $(ts)"; wait_gpu_free a32_diag
-(cd $W/MinD-3D && export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 && $CPU $PY $PR/a32_diag.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --prism $PR \
-  --app_npz $W/prism_a9/app_target_global.npz --tgt $W/data/shape_targets --out $A/diag 2>&1)
+for L in vit mixed; do echo "=== 자리 $L $(ts)"   # vit = ViT 인코더 출력(이 모델 Semantic이 주로 가는 길) · mixed = 인계 정의(SV Encoder 출력)
+  (cd $W/MinD-3D && export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 && $CPU $PY $PR/a32_diag.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --prism $PR \
+    --app_npz $W/prism_a9/app_target_global.npz --tgt $W/data/shape_targets --level $L --out $A/diag_$L 2>&1); done
 echo "=== A32_DIAG_END $(ts)"
