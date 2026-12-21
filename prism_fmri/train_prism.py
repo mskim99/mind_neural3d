@@ -74,7 +74,8 @@ p.add_argument('--match_in', default='bank', choices=['bank', 'sem'])   # 12-07 
 p.add_argument('--bank_in', default='perc', choices=['perc', 'sv']); p.add_argument('--p9_init', default=''); p.add_argument('--p9_freeze', type=int, default=0, choices=[0, 1])   # 12-07 P-9: Bank 입력 = [Semantic 출력 ; Appearance 출력](sv) · 이 체크포인트에서 시작(bank_* 빼고) · Perceptive 단 + 디코더만 학습(FiLM 0에서 다시)
 p.add_argument('--bank', type=int, default=0, choices=[0, 1]); p.add_argument('--bank_c', type=int, default=32); p.add_argument('--bank_lam', type=float, default=0.9); p.add_argument('--bank_temp', type=int, default=0, choices=[0, 1])   # P-5b: 학습되는 온도 τ (처음 0.07, weight decay 없음)   # 11-28 P-5 Perceptive Bank (기준 객체 = train 전부)
 p.add_argument('--lam_app', type=float, default=0.0)   # 11-28 F-1: > 0이면 Statistic Regressor(prism.AppHead) + L_app 가중치
-p.add_argument('--app_in', default='all', choices=['all', 'v'])   # 11-29 F-3: Statistic Regressor 입력 (all = Mixed 1024, v = Variational 384)
+p.add_argument('--app_in', default='all', choices=['all', 'v', 'vit'])   # 12-21 A28: vit = ViT 다음 토큰
+#   # 11-29 F-3: Statistic Regressor 입력 (all = Mixed 1024, v = Variational 384)
 p.add_argument('--lam_bri', type=float, default=0.0); p.add_argument('--bri_tgt', default=''); p.add_argument('--a19_init', default='')   # 12-08 A-19: Semantic 밝기 머리 가중치 · 정답 npz(keys · bri(표준화) · ok) · 이 체크포인트 전체에서 시작(밝기 머리만 새로, FiLM 그대로)
 p.add_argument('--app_tgt', default='')   # F-1 정답 npz (prep_app_target.py: keys · app [N, 2] · ok)
 p.add_argument('--comp_sel', type=int, default=0, choices=[0, 1])   # 11-28 M-1: 갈래별 채널 gate(Component Selector)로 성분 고르기 (자르기 대신)

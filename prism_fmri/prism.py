@@ -233,7 +233,7 @@ class Prism(nn.Module):
         self.bri_head = bool(bri_head)
         if self.bri_head: self.bri = nn.Linear(768, 1)   # 12-08 A-19: Semantic 안 밝기 머리 (sem_vec 768 → 표준화한 GT 밝기 1)
         self.app_in = app_in   # 11-29 F-3: 'all' = Mixed 1024 전체(F-1) · 'v' = Variational 갈래 [384:768]만
-        if self.app_head: self.app = nn.ModuleList([AppHead(d if app_in == 'all' else splits[1]) for _ in range(K)])   # 11-28 F-1: 피험자별 Statistic Regressor (질감 PC1 · PC2)
+        if self.app_head: self.app = nn.ModuleList([AppHead(d if app_in in ('all', 'vit') else splits[1]) for _ in range(K)])   # 12-21 A28 'vit': ViT 다음 토큰(feat_norm 뒤 = Temporal Stem 입력) 프레임 평균, 기울기는 머리에만   # 11-28 F-1: 피험자별 Statistic Regressor (질감 PC1 · PC2)
         if self.comp_sel:                                                   # 11-28 M-1 Component Selector: 갈래마다 채널 gate g_b = sigmoid(w_b) (처음 0.5) → Linear_b(g_b ⊙ Mixed) → 원래 폭 (자르기 대신)
             self.sel_w = nn.Parameter(torch.zeros(3, d)); self.sel_lin = nn.ModuleList([nn.Linear(d, w) for w in splits])
         assert arch in ('res', 'fig'); self.arch = arch
@@ -426,7 +426,7 @@ class Prism(nn.Module):
             s, v, p = (lin(mixed * g[i].to(mixed.dtype)) for i, lin in enumerate(self.sel_lin))
         else:
             s, v, p = mixed.split(self.splits, dim=-1)                              # 채널 분할 (학습 파라미터 없음)
-        if self.app_head: out['app'] = _route(self.app, subj, (mixed if self.app_in == 'all' else v).mean(1))   # 11-28 F-1: 자르기 전 Mixed 전체 / 11-29 F-3 'v': Variational 갈래만 → 질감 PC1 · PC2 [B, 2]
+        if self.app_head: out['app'] = _route(self.app, subj, (tok if self.app_in == 'vit' else mixed if self.app_in == 'all' else v).mean(1))   # 11-28 F-1: 자르기 전 Mixed 전체 / 11-29 F-3 'v': Variational 갈래만 → 질감 PC1 · PC2 [B, 2]
         if bank_init and getattr(self, 'bank_in', 'perc') == 'perc' and getattr(self, 'match_in', 'bank') == 'bank': return {'bank_cur': self.bank_cur(p)}                         # P-5: Bank 채우기용 (학습 전 한 번)
         # Semantic (피험자별): 프레임 평균(정적 성분) → (front) CLIP Projection → 패치 16×16 격자 → ConvNeXt식 encoder → Semantic Features [B, 256, dc]
         st = s[:, :, 1:].mean(1)                                                     # [B, 256, ds]

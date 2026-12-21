@@ -7,13 +7,14 @@
 #  ③ 조건 토큰(g33_feat.py) train 1,300 · test 104 + 성분(infer_prism.py) → 예측 범주 문장(text_prompts.py)
 #  ④ LoRA = G-33 ③과 같은 인자(정답 z_off, 학습 1,169 · 검증 130, Q · V r 64, lr 1e-4, 4 × 누적 2, 4,000 step, 시드 1, EMA 0.999, 조건 버림 0.1)
 #  ⑤ 생성 test 104 · 시드 42: 새 토큰 + 새 LoRA, 외형 = 예측 범주 문장 + A14 FiLM(3446003e, s_A 8, 피질 값 a_cx1_true.json), 조향 없음
+#  12-21 20:38 사용자: Appearance 머리 입력 = ViT 다음 토큰(app_in vit, 기울기는 머리에만) · 생성 a = 그 머리 출력(train 평균 · sd → test 평균 0 · sd 1, a28_app.py), 피질 값 안 씀
 #  ⑥ yawsel(A21과 같은 절차: 원 GLB 12방위 512² 렌더 + 새 test 토큰) → 밝기 후처리 · 8지표(run_a15.sh base) → 무늬 양 상관(a19_ana --r2)
 SD=$(cd "$(dirname "$0")/.." && pwd); source $SD/common.sh > /dev/null || exit 1
 export CUDA_VISIBLE_DEVICES=0
 A=${A28_DIR:-$W/prism_a28}; NM=${A28_NM:-A28_s1only}; STEPS=${A28_STEPS:-}; STOP=${A28_STOP:-0}; mkdir -p $A/logs $A/enc $A/tok $A/check $A/gen $A/yaw
 TR=$MG/repo/third_party/TRELLIS; TM=microsoft/TRELLIS-text-base; PY=$W/venv/bin/python; DR=$W/data/fMRI-Shape; TGT=$W/data/shape_targets
 S3CK=$W/prism_full/aup_app_v384_noshapehead_semblock_nopatch_bank/model_final.pt; P10=$W/ckpt4090/p10/model_final_5090.pt
-FILM=$W/prism_a14/s1/rd_true_l1/film_best.pt; AX=$W/prism_a14/s3/a_cx1_true.json
+FILM=$W/prism_a14/s1/rd_true_l1/film_best.pt; AXC=$W/prism_a14/s3/a_cx1_true.json; AX=$A/a_head.json
 CPU="taskset -c 6-11,18-23 nice -n 10 ionice -c2 -n7"
 F=/home/oem/jhj/fair_eval; export FE=$F/fair_eval FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && $CPU python "$@"); }
@@ -26,6 +27,7 @@ if [ ! -f $A/enc/model_final.pt ]; then
 import sys, torch
 ck = torch.load(sys.argv[1], map_location='cpu', weights_only=False); d = dict(ck['args'] if isinstance(ck['args'], dict) else vars(ck['args']))
 d.update(subs='sub-0001', bank=0, film=0, lam_subj=0.0, out_dir=sys.argv[2], resume=False)
+assert d['app_in'] == 'v' and d['lam_app'] == 1.0; d['app_in'] = 'vit'   # 12-21 20:38 사용자
 if sys.argv[4]: assert d['max_step'] == 20000; d['max_step'] = int(sys.argv[4])   # 12-21 20:34 사용자: 7명 모델과 같은 바퀴 수 (2,857 step)
 if int(sys.argv[5]): d['stop_step'] = int(sys.argv[5])   # 12-21 20:35 사용자: 스케줄은 20,000 기준 그대로, 7,000 step에서 멈춤
 # 지금 train_prism.py에서 없어진 옵션(12-16 git 정리)은 S-3에서 모두 꺼져 있던 것만 빼도록 확인
@@ -57,6 +59,8 @@ for c in new p10; do ck=$A/enc/model_final.pt; [ $c = p10 ] && ck=$P10
 [ $(ls $A/tok/test/tokens 2>/dev/null | wc -l) = 104 ] && [ $(ls $A/tok/train/tokens 2>/dev/null | wc -l) = 1300 ] || \
   (cd $W/MinD-3D && $CPU $PY $PR/g33_feat.py $A/enc/model_final.pt $DR $W/MinD-3D sub-0001 $A/tok/train $A/tok/test 2>&1 | grep -aE "G33_FEAT|Error|Traceback")
 [ -f $A/tok/comp/sub-0001_keep/components.npz ] || (cd $W/MinD-3D && $CPU $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $A/enc/model_final.pt --out $A/tok/comp --subs sub-0001 --split test --save_tokens 0 2>&1 | grep -aE "Error|Traceback|저장|done" | tail -2)
+[ -f $A/tok/comp_train/sub-0001_keep/components.npz ] || (cd $W/MinD-3D && $CPU $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $A/enc/model_final.pt --out $A/tok/comp_train --subs sub-0001 --split train --save_tokens 0 2>&1 | grep -aE "Error|Traceback" | tail -2)
+$CPU $PY $PR/a28_app.py $W $A/tok/comp_train/sub-0001_keep/components.npz $A/tok/comp/sub-0001_keep/components.npz $DR/annotations/core_test_list.txt $AXC $AX $A/check/app.json || { echo "a 파일 실패"; exit 1; }
 $CPU $PY $PR/text_prompts.py --comp $A/tok/comp/sub-0001_keep/components.npz --out $A/tok/prompt_text.json
 echo "TOK|train $(ls $A/tok/train/tokens | wc -l) · test $(ls $A/tok/test/tokens | wc -l) | $(ts)"
 # ④ LoRA — A28_WAIT_LOG가 있으면 그 판의 생성이 끝난 뒤 시작 (GPU 0 하나에 LoRA 둘 · LoRA + 생성이 겹치지 않게)
