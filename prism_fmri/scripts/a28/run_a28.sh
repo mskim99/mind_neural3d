@@ -1,0 +1,74 @@
+#!/bin/bash
+# A28 (총괄 인계 12-21, 사용자 지시 15:48): 공유 부분(Temporal Stem · SV Encoder · Transformer Decoder)까지 피험자 1 데이터로만 학습, Perceptive 없음
+#  ① 인코더: S-3 체크포인트(prism_full/aup_app_v384_noshapehead_semblock_nopatch_bank/model_final.pt)의 args를 그대로 읽어 씀
+#     바꾸는 것: subs = sub-0001 · Perceptive 끔(bank 0 · film 0 · lam_subj 0) · out_dir · resume 끔. 나머지(20,000 step · bs 14 · lr 1e-4 · warmup 500 · 시드 1 · 손실 가중 …) 그대로
+#     (P-10의 Perceptive 5,000 step 단계는 하지 않음 — Perceptive 없음)
+#  ② 확인: 피험자 1 test 104 토큰 1 − cos · 범주 정확도 — 새 인코더 · P-10 같은 스크립트(a28_enc_check.py)
+#  ③ 조건 토큰(g33_feat.py) train 1,300 · test 104 + 성분(infer_prism.py) → 예측 범주 문장(text_prompts.py)
+#  ④ LoRA = G-33 ③과 같은 인자(정답 z_off, 학습 1,169 · 검증 130, Q · V r 64, lr 1e-4, 4 × 누적 2, 4,000 step, 시드 1, EMA 0.999, 조건 버림 0.1)
+#  ⑤ 생성 test 104 · 시드 42: 새 토큰 + 새 LoRA, 외형 = 예측 범주 문장 + A14 FiLM(3446003e, s_A 8, 피질 값 a_cx1_true.json), 조향 없음
+#  ⑥ yawsel(A21과 같은 절차: 원 GLB 12방위 512² 렌더 + 새 test 토큰) → 밝기 후처리 · 8지표(run_a15.sh base) → 무늬 양 상관(a19_ana --r2)
+SD=$(cd "$(dirname "$0")/.." && pwd); source $SD/common.sh > /dev/null || exit 1
+export CUDA_VISIBLE_DEVICES=0
+A=$W/prism_a28; mkdir -p $A/logs $A/enc $A/tok $A/check $A/gen $A/yaw
+TR=$MG/repo/third_party/TRELLIS; TM=microsoft/TRELLIS-text-base; PY=$W/venv/bin/python; DR=$W/data/fMRI-Shape; TGT=$W/data/shape_targets
+S3CK=$W/prism_full/aup_app_v384_noshapehead_semblock_nopatch_bank/model_final.pt; P10=$W/ckpt4090/p10/model_final_5090.pt
+FILM=$W/prism_a14/s1/rd_true_l1/film_best.pt; AX=$W/prism_a14/s3/a_cx1_true.json
+CPU="taskset -c 6-11,18-23 nice -n 10 ionice -c2 -n7"
+F=/home/oem/jhj/fair_eval; export FE=$F/fair_eval FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender
+mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && $CPU python "$@"); }
+ts() { date '+%m-%d %H:%M:%S'; }
+[ "$(md5sum < $FILM | cut -c1-8)" = 3446003e ] || { echo "FiLM md5 다름 — 멈춤"; exit 1; }
+echo "=== A28 시작 $(ts) | 코드 $(cat $A/code/COMMIT)"
+# ① 인코더
+if [ ! -f $A/enc/model_final.pt ]; then
+  $PY - $S3CK $A/enc > $A/enc/args.txt <<'P'
+import sys, torch
+ck = torch.load(sys.argv[1], map_location='cpu', weights_only=False); d = dict(ck['args'] if isinstance(ck['args'], dict) else vars(ck['args']))
+d.update(subs='sub-0001', bank=0, film=0, lam_subj=0.0, out_dir=sys.argv[2], resume=False)
+out = []
+for k, v in d.items():
+    if isinstance(v, bool): out += [f'--{k}'] if v else []
+    else: out.append(f'--{k}={v}')
+print('\n'.join(out))
+P
+  echo "ARGS|$(tr '\n' ' ' < $A/enc/args.txt)"
+  wait_gpu_free a28_enc
+  (cd $W/run && export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 && $CPU $PY $PR/train_prism.py $(cat $A/enc/args.txt) > $A/logs/enc.log 2>&1)
+  [ -f $A/enc/model_final.pt ] || { echo "인코더 학습 실패 $(ts) — $(grep -a -m2 -E 'Error|Traceback' $A/logs/enc.log)"; exit 1; }
+fi
+echo "ENC|끝 $(ts) | $(grep -a '^\[val\]' $A/logs/enc.log | tail -1 | cut -c1-200)"
+# ② 확인
+for c in new p10; do ck=$A/enc/model_final.pt; [ $c = p10 ] && ck=$P10
+  [ -f $A/check/$c.json ] || (cd $W/MinD-3D && $CPU $PY $PR/a28_enc_check.py $ck $DR $W/MinD-3D $TGT sub-0001 $A/check/$c.json 2>&1 | grep -aE "A28_ENC|Error|Traceback"); done
+# ③ 토큰 · 성분 · 문장
+[ $(ls $A/tok/test/tokens 2>/dev/null | wc -l) = 104 ] && [ $(ls $A/tok/train/tokens 2>/dev/null | wc -l) = 1300 ] || \
+  (cd $W/MinD-3D && $CPU $PY $PR/g33_feat.py $A/enc/model_final.pt $DR $W/MinD-3D sub-0001 $A/tok/train $A/tok/test 2>&1 | grep -aE "G33_FEAT|Error|Traceback")
+[ -f $A/tok/comp/sub-0001_keep/components.npz ] || (cd $W/MinD-3D && $CPU $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $A/enc/model_final.pt --out $A/tok/comp --subs sub-0001 --split test --save_tokens 0 2>&1 | grep -aE "Error|Traceback|저장|done" | tail -2)
+$CPU $PY $PR/text_prompts.py --comp $A/tok/comp/sub-0001_keep/components.npz --out $A/tok/prompt_text.json
+echo "TOK|train $(ls $A/tok/train/tokens | wc -l) · test $(ls $A/tok/test/tokens | wc -l) | $(ts)"
+# ④ LoRA
+if [ ! -f $A/ft/ft_best.pt ]; then wait_gpu_free a28_lora
+  mgpy $PR/v4_train.py train --cond tok --lora_r 64 --lora_alpha 64 --data $A/tok/train --z $W/prism_g33/z_off --train_list $W/prism_g28/lists/train_uids.txt --val_list $W/prism_g28/lists/val_uids.txt \
+    --bs 4 --accum 2 --lr 1e-4 --lr_new 1e-4 --tok_noise 0 --p_uncond 0.1 --seed 1 --ema 0.999 --trellis_repo $TR \
+    --steps 4000 --val_every 500 --save_best 1 --save "" --out $A/ft > $A/logs/lora.log 2>&1
+  [ -f $A/ft/ft_best.pt ] || { echo "LoRA 실패 $(ts)"; exit 1; }
+fi
+echo "LORA|끝 $(ts) | 검증 최저 $(cat $A/ft/best.json 2>/dev/null)"
+# ⑤ 생성
+O=$A/gen/s1only_42
+for try in 1 2 3; do [ $(ls $O/*/*.glb 2>/dev/null | wc -l) = 104 ] && break; wait_gpu_free a28_gen
+  mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $A/tok/test/tokens --slat_text $A/tok/prompt_text.json --text_model $TM --seed 42 --ss_ft $A/ft/ft_best.pt \
+    --a14_film $FILM --a14_a $AX --a14_sA 8 --out $O > $A/logs/gen.log 2>&1; done
+echo "GEN|$(ls $O/*/*.glb 2>/dev/null | wc -l) / 104|$(ts)"
+# ⑥ yawsel · 밝기 후처리 · 평가
+Y=$A/yaw; ls $O/*/*.glb > $Y/list.txt
+for try in 1 2; do [ $(ls $Y/render/*/11.png 2>/dev/null | wc -l) -ge 104 ] && break
+  $CPU $FE_BLENDER -b -t 6 -P $FE/scripts/render.py -- --list $Y/list.txt --out_root $Y/render --res 512 --light 8000 --camera_dist 1.5 --fov 56 \
+    --views $(seq -s, 0 30 330 | sed 's/\([0-9]*\)/\1:30/g') --metallic0 > $A/logs/yawrender.log 2>&1; done
+[ -f $Y/yawsel.json ] || { wait_gpu_free a28_yaw; mgpy $PR/trellis_tools.py yawsel --trellis_repo $TR --frames $Y/render --pred $A/tok/test/tokens --out $Y --nview 12 2>&1 | grep -aE "YAWSEL_DONE|Error|없음"; }
+[ -f $Y/yawsel.json ] || { echo "yawsel 없음 — 멈춤"; exit 1; }
+AD=$A/pp NM=A28_s1only bash $SD/a15/run_a15.sh base 1 $O $Y/yawsel.json 2>&1 | grep -aE "^(===|IT|EVAL)"
+$PY $SD/../a19_ana.py --G $A/gen --app_npz $W/prism_a9/app_target_global.npz --frames $W/data/shape_targets/frames --test_list $DR/annotations/core_test_list.txt \
+  --subs 1 --seeds 42 --r2 "full_s1_42=A28_s1only,noP_s1_42=A19_noP_s1,noS_s1_42=A14S3_a14_s1,base_s1_42=a12_Rnb" --out $A/ana_r2.json 2>&1 | grep -aE "^\[Δr|DONE|Error"
+echo "=== A28_END $(ts)"
