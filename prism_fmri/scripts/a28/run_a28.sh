@@ -14,7 +14,7 @@ export CUDA_VISIBLE_DEVICES=0
 A=${A28_DIR:-$W/prism_a28}; NM=${A28_NM:-A28_s1only}; STEPS=${A28_STEPS:-}; STOP=${A28_STOP:-0}; mkdir -p $A/logs $A/enc $A/tok $A/check $A/gen $A/yaw
 TR=$MG/repo/third_party/TRELLIS; TM=microsoft/TRELLIS-text-base; PY=$W/venv/bin/python; DR=$W/data/fMRI-Shape; TGT=$W/data/shape_targets
 S3CK=$W/prism_full/aup_app_v384_noshapehead_semblock_nopatch_bank/model_final.pt; P10=$W/ckpt4090/p10/model_final_5090.pt
-FILM=$W/prism_a14/s1/rd_true_l1/film_best.pt; AXC=$W/prism_a14/s3/a_cx1_true.json; AX=$A/a_head.json
+FILM=$W/prism_a14/s1/rd_true_l1/film_best.pt; AXC=$W/prism_a14/s3/a_cx1_true.json; AX=$A/a_ridge.json   # 12-21 21:11: 생성 a = ViT 다음 토큰 릿지 판독 (A31과 같은 방식) · 머리 출력은 확인용(a_head.json)
 CPU="taskset -c 6-11,18-23 nice -n 10 ionice -c2 -n7"
 F=/home/oem/jhj/fair_eval; export FE=$F/fair_eval FE_BLENDER=$W/tools/blender-4.2.3-linux-x64/blender
 mgpy() { (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && $CPU python "$@"); }
@@ -60,7 +60,9 @@ for c in new p10; do ck=$A/enc/model_final.pt; [ $c = p10 ] && ck=$P10
   (cd $W/MinD-3D && $CPU $PY $PR/g33_feat.py $A/enc/model_final.pt $DR $W/MinD-3D sub-0001 $A/tok/train $A/tok/test 2>&1 | grep -aE "G33_FEAT|Error|Traceback")
 [ -f $A/tok/comp/sub-0001_keep/components.npz ] || (cd $W/MinD-3D && $CPU $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $A/enc/model_final.pt --out $A/tok/comp --subs sub-0001 --split test --save_tokens 0 2>&1 | grep -aE "Error|Traceback|저장|done" | tail -2)
 [ -f $A/tok/comp_train/sub-0001_keep/components.npz ] || (cd $W/MinD-3D && $CPU $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $A/enc/model_final.pt --out $A/tok/comp_train --subs sub-0001 --split train --save_tokens 0 2>&1 | grep -aE "Error|Traceback" | tail -2)
-$CPU $PY $PR/a28_app.py $W $A/tok/comp_train/sub-0001_keep/components.npz $A/tok/comp/sub-0001_keep/components.npz $DR/annotations/core_test_list.txt $AXC $AX $A/check/app.json || { echo "a 파일 실패"; exit 1; }
+$CPU $PY $PR/a28_app.py $W $A/tok/comp_train/sub-0001_keep/components.npz $A/tok/comp/sub-0001_keep/components.npz $DR/annotations/core_test_list.txt $AXC $A/a_head.json $A/check/app.json || { echo "머리 a 실패"; exit 1; }
+[ -f $AX ] || (cd $W/MinD-3D && $CPU $PY $PR/a28_ridge.py --repo $W/MinD-3D --data_root $DR --ckpt $A/enc/model_final.pt --prism $PR --app_npz $W/prism_a9/app_target_global.npz --out $A 2>&1 | grep -aE "A28_RIDGE|Error|Traceback")
+[ -f $AX ] || { echo "릿지 a 없음"; exit 1; }; true || { echo "a 파일 실패"; exit 1; }
 $CPU $PY $PR/text_prompts.py --comp $A/tok/comp/sub-0001_keep/components.npz --out $A/tok/prompt_text.json
 echo "TOK|train $(ls $A/tok/train/tokens | wc -l) · test $(ls $A/tok/test/tokens | wc -l) | $(ts)"
 # ④ LoRA — A28_WAIT_LOG가 있으면 그 판의 생성이 끝난 뒤 시작 (GPU 0 하나에 LoRA 둘 · LoRA + 생성이 겹치지 않게)
