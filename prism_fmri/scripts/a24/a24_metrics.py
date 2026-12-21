@@ -39,8 +39,12 @@ alex = create_feature_extractor(alexnet(weights=AlexNet_Weights.IMAGENET1K_V1), 
 MEAN = torch.tensor([0.485, 0.456, 0.406], device=dev).view(1, 3, 1, 1)
 STD = torch.tensor([0.229, 0.224, 0.225], device=dev).view(1, 3, 1, 1)
 
+import DISTS_pytorch
 from DISTS_pytorch import DISTS
-dists = DISTS().to(dev).eval()
+dists = DISTS(load_weights=False)
+_w = torch.load(os.path.join(os.path.dirname(DISTS_pytorch.__file__), 'weights.pt'))  # 패키지 기본 가중치 (원 코드는 sys.prefix에서 찾음)
+dists.alpha.data = _w['alpha']; dists.beta.data = _w['beta']
+dists = dists.to(dev).eval()
 
 def dists_terms(x, y):  # x,y float [0,1] Nx3x256x256 -> (dists, tex, struct)
     with torch.no_grad():
