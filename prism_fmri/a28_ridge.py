@@ -11,6 +11,7 @@ p = argparse.ArgumentParser()
 for k in ('repo', 'data_root', 'ckpt', 'prism', 'app_npz', 'out'): p.add_argument('--' + k, required=True)
 p.add_argument('--sub', default='sub-0001'); p.add_argument('--eval_sub', default=''); p.add_argument('--eval_list', default='')
 p.add_argument('--bs', type=int, default=8); p.add_argument('--name', default='a_ridge')
+p.add_argument('--feat', default='vit', choices=['vit', 'mixed'])   # vit = feat_norm 뒤(Temporal Stem 입력) · mixed = SV Encoder 출력 Mixed Features (A36, 사용자 12-22 01:03, 4090 A35 hook과 같은 자리)
 a = p.parse_args(); sys.path.insert(0, a.prism); sys.path.insert(0, '.'); dev = 'cuda'; os.makedirs(a.out, exist_ok=True)
 from prism import build_from_ckpt
 uid = lambda k: str(k).split('/')[-1]
@@ -19,6 +20,7 @@ Z = np.load(a.app_npz); APP = {uid(k): Z['app'][i].astype(np.float64) for i, k i
 ck = torch.load(a.ckpt, map_location='cpu', weights_only=False); SUBS = ck['subs']; FR = list(range(2, 8)); LAMS = (0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0)
 model = build_from_ckpt(ck, a.repo).cuda().eval(); assert model.feat_norm; si = SUBS.index(a.sub)
 CAP = {}; model.temporal.register_forward_pre_hook(lambda m, args: CAP.__setitem__('vit', args[0].detach()))
+model.shared.register_forward_hook(lambda m, i, o: CAP.__setitem__('mixed', o.detach()))
 @torch.no_grad()
 def feats(sub, keys):
     out = []
@@ -26,7 +28,7 @@ def feats(sub, keys):
         x = torch.from_numpy(np.stack([np.load(os.path.join(a.data_root, sub, 'npy_data', k + '.npy')).astype(np.float32)[FR] for k in keys[i:i + a.bs]])).cuda(); B = len(x)
         with torch.autocast('cuda', dtype=torch.bfloat16):
             model(x, torch.tensor(FR).expand(B, -1).cuda(), torch.full((B,), si, dtype=torch.long, device=dev))
-        v = CAP['vit'].float()
+        v = CAP[a.feat].float()
         if v.dim() == 4: v = v.mean(1)                          # [B, T, 257, D] → 프레임 평균
         else: v = v.reshape(B, len(FR), *v.shape[1:]).mean(1)
         out.append(v.flatten(1).half())
@@ -51,7 +53,7 @@ def sign(x, y, c):
     m = (x != 0) & (y != 0); return float((np.sign(x[m]) == np.sign(y[m])).mean())
 yf = np.array([APP[uid(k)] for k in TR]); eu = [uid(k) for k in EV]; ec = [k.split('/')[0] for k in EV]
 yt = np.array([APP[u] if u in APP else [np.nan, np.nan] for u in eu]); ok = ~np.isnan(yt[:, 0])
-n = len(TR); fold = torch.arange(n, device=dev) % 5; P = np.zeros((len(EV), 2)); info = {'ckpt': a.ckpt, 'sub': a.sub, 'eval_sub': esub, 'n_fit': n, 'n_eval': len(EV), 'frames': FR, 'pool': 'token_flatten'}
+n = len(TR); fold = torch.arange(n, device=dev) % 5; P = np.zeros((len(EV), 2)); info = {'ckpt': a.ckpt, 'sub': a.sub, 'eval_sub': esub, 'n_fit': n, 'n_eval': len(EV), 'frames': FR, 'pool': 'token_flatten', 'feat': a.feat}
 for j in range(2):
     Tt = torch.as_tensor(yf[:, j], device=dev, dtype=torch.float64)[:, None]; cv, OOF = [], []
     for lam in LAMS:
@@ -65,4 +67,4 @@ for j in range(2):
     if ok.sum() > 10: info[f's{j + 1}'].update({'r_all': float(np.corrcoef(pv[ok], yt[ok, j])[0, 1]), 'r_within_gt': rwithin(pv[ok], yt[ok, j], np.array(ec)[ok]), 'sign_within_gt': sign(pv[ok], yt[ok, j], np.array(ec)[ok]), 'n_ok': int(ok.sum())})
 json.dump({u: [float(P[i, 0]), float(P[i, 1])] for i, u in enumerate(eu)}, open(f'{a.out}/{a.name}.json', 'w'))
 json.dump(info, open(f'{a.out}/{a.name}_read.json', 'w'), indent=1)
-print(f'A28_RIDGE {esub} 맞춤 {n} · 평가 {len(EV)} | ' + ' | '.join(f's{j} λ {info[f"s{j}"]["lam"]} cv {info[f"s{j}"]["cv_r_fit"]:.3f} 범주 안 {info[f"s{j}"].get("r_within_gt", float("nan")):.3f} 방향 {info[f"s{j}"].get("sign_within_gt", float("nan")):.3f}' for j in (1, 2)), flush=True)
+print(f'A28_RIDGE[{a.feat}] {esub} 맞춤 {n} · 평가 {len(EV)} | ' + ' | '.join(f's{j} λ {info[f"s{j}"]["lam"]} cv {info[f"s{j}"]["cv_r_fit"]:.3f} 범주 안 {info[f"s{j}"].get("r_within_gt", float("nan")):.3f} 방향 {info[f"s{j}"].get("sign_within_gt", float("nan")):.3f}' for j in (1, 2)), flush=True)
