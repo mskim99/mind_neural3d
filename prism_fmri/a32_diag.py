@@ -19,6 +19,7 @@ for k in ('repo', 'data_root', 'ckpt', 'prism', 'app_npz', 'tgt', 'out'): p.add_
 p.add_argument('--srcs', default='sub-0002,sub-0003,sub-0005,sub-0006,sub-0007,sub-0008')
 p.add_argument('--units', default='ap:sub-0009:core_test_list,apac:sub-0011:apac_sub0011_list,s2:sub-0002:core_test_list,s3:sub-0003:core_test_list,s5:sub-0005:core_test_list,s6:sub-0006:core_test_list,s7:sub-0007:core_test_list,s8:sub-0008:core_test_list')
 p.add_argument('--level', default='mixed', choices=['mixed', 'vit'])   # 12-22 06:2x: 보정을 거는 자리. mixed = SV Encoder 출력(인계 정의), vit = ViT 인코더 출력(feat_norm 앞) — 이 모델은 Semantic이 ViT 토큰 선형 경로(vit_lin 32)로 주로 가서 Mixed 보정이 범주 · 토큰에 거의 안 닿음
+p.add_argument('--dump', default='')   # 12-22 관문 통과 후보 생성 재료: 변형 이름(예: P2) → 단위마다 조건 토큰 · components.npz(예측 범주) · 외형 값 a(평가 입력 전체로 표준화), 교환 · 정리 안 함
 p.add_argument('--bs', type=int, default=8); p.add_argument('--nboot', type=int, default=5000); p.add_argument('--swap', type=int, default=1)
 a = p.parse_args(); sys.path.insert(0, a.prism); sys.path.insert(0, '.'); dev = 'cuda'; os.makedirs(a.out, exist_ok=True); t0 = time.time()
 from prism import build_from_ckpt
@@ -46,7 +47,7 @@ load = lambda sub, ks: torch.from_numpy(np.stack([np.load(os.path.join(a.data_ro
 def log(s): print(f'[{time.time() - t0:6.0f}s] {s}', flush=True)
 
 @torch.no_grad()
-def run(sub, keys, fn=None, full=False, metr=True):
+def run(sub, keys, fn=None, full=False, metr=True, save=None):
     """보정 fn을 Mixed에 걸고 전 모델 통과 → 물체별 맞힘 · 1 − cos, 프레임 평균 Mixed [N, 257 · D] (fp16), full이면 Mixed 평균 [T, 257, D]"""
     HOOK['fn'] = fn; hit, cos, fm, fl = [], [], [], []; acc = None
     for i in range(0, len(keys), a.bs):
@@ -56,6 +57,10 @@ def run(sub, keys, fn=None, full=False, metr=True):
         m = CAP['m'].float(); fm.append(m.mean(1).flatten(1).half())
         L_ = m if a.level == 'mixed' else CAP['v'].float(); fl.append(L_.mean(1).flatten(1).half())
         if full: acc = L_.sum(0) if acc is None else acc + L_.sum(0)
+        if save:
+            os.makedirs(f'{save}/tokens', exist_ok=True); SV_.setdefault('pred', [])
+            SV_['pred'] += (out['sem_clip'].float() @ model.prototypes.float().t()).argmax(-1).cpu().tolist()
+            for j, k in enumerate(ks): np.save(f'{save}/tokens/{uid(k)}.npy', out['cond_tokens'][j].float().half().cpu().numpy())
         if metr:
             pr = (out['sem_clip'].float() @ model.prototypes.float().t()).argmax(-1).cpu().numpy()
             for j, k in enumerate(ks):
@@ -65,6 +70,7 @@ def run(sub, keys, fn=None, full=False, metr=True):
     HOOK['fn'] = None
     return {'hit': np.array(hit), 'cos': np.array(cos), 'fm': torch.cat(fm), 'fl': torch.cat(fl), 'mean': acc / len(keys) if full else None}
 
+SV_ = {}
 @torch.no_grad()
 def own_stats(sub, keys):   # infer_prism.py --own_stats와 같은 식 (프레임 2 ~ 7 각각이 표본)
     n_ = 0; s1 = torch.zeros(257, 1024, device=dev, dtype=torch.float64); s2 = torch.zeros_like(s1)
@@ -155,6 +161,16 @@ for nm, s, ls in UN:
     set_norm(STAT[nm]['in']); V['P1a'] = run(s, ks); V['P1a_P2'] = run(s, ks, fn_p2(STAT[nm]['em_a'], s)); set_norm(None)
     R[nm]['V'] = {v: {'hit': d['hit'], 'cos': d['cos'], 'app': read_app(d['fm'])} for v, d in V.items()}
     log(f'{nm} {s} {len(ks)} | ' + ' · '.join(f'{v} 범주 {np.nanmean(d["hit"]):.3f} 1−cos {np.nanmean(d["cos"]):.4f}' for v, d in V.items()))
+    if a.dump:
+        assert a.dump in ('P1b', 'P2', 'P1a_P2'), a.dump; od = f'{a.out}/dump_{a.dump}/{nm}'; SV_.clear()
+        if a.dump == 'P1a_P2': set_norm(STAT[nm]['in'])
+        d = run(s, ks, fn_p1b(STAT[nm]['em']) if a.dump == 'P1b' else fn_p2(STAT[nm]['em_a' if a.dump == 'P1a_P2' else 'em'], s), save=od); set_norm(None)
+        cl = [SYN.index(k.split('/')[0]) if k.split('/')[0] in SYN else -1 for k in ks]
+        np.savez(f'{od}/components.npz', name=np.array(ks), cls=np.array(cl), cls_pred=np.array(SV_['pred']), classes=np.array(SYN))
+        pv = read_app(d['fm']); pv = (pv - pv.mean(0)) / pv.std(0)   # 새 피험자: 평가 입력 전체로 평균 0 · sd 1 (A20 규칙, a28_ridge --eval_sub와 같음)
+        json.dump({uid(k): [float(pv[i, 0]), float(pv[i, 1])] for i, k in enumerate(ks)}, open(f'{od}/a.json', 'w'))
+        kn = np.array(cl) >= 0; log(f'DUMP {a.dump} {nm} 토큰 {len(ks)} · 범주 정확도 {float((np.array(SV_["pred"])[kn] == np.array(cl)[kn]).mean()):.3f} → {od}')
+if a.dump: print('A32_DUMP_DONE', flush=True); sys.exit(0)
 # P3 교환: 다른 사람 j의 통계
 if a.swap:
     for nm, s, ls in UN:
