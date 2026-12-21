@@ -61,6 +61,7 @@ p.add_argument('--sem_loc', type=int, default=0, choices=[0, 1, 2, 4, 8, 16])   
 p.add_argument('--lam_nce', type=float, default=0.0)    # 11-15 C: > 0이면 출력 토큰 물체 간 대비 손실 (배치 InfoNCE, 유사도 = 토큰마다 cos 평균, 같은 물체 다른 표본은 음성에서 뺌)
 p.add_argument('--nce_temp', type=float, default=0.02)
 p.add_argument('--v_pool', type=int, default=1, choices=[1, 2, 4, 8])   # (branch) patch 토큰을 이웃 k×k끼리 평균 (2 → 프레임당 64개)
+p.add_argument('--stop_step', type=int, default=0)            # A28 12-21: >0이면 학습률 스케줄은 max_step 기준 그대로 두고 이 step에서 멈춤 (model_final = 그 step)
 p.add_argument('--save_steps', default='')              # '5000,10000': 그 스텝에서 model_step<N>.pt (학습 가중치만)
 p.add_argument('--lin_norm', type=int, default=0, choices=[0, 1])   # 11-19 C-1: --lin_path 입력을 프레임마다 0 아닌 픽셀 z-score (in_norm과 같은 식)
 p.add_argument('--polite', type=float, default=0)   # 11-17: > 0이면 같은 GPU 다른 사람 SM%를 이 값 이상으로 유지하게 스텝 사이 쉼 (polite.py)
@@ -389,11 +390,12 @@ while not done:
         if step % a.val_every == 0: validate_all()
         if step in SAVE_STEPS:
             torch.save({'model': STATE(), 'step': step, 'args': vars(a), 'subs': SUBS, 'classes': SYN, 'enc_paths': ENC_PATHS}, f'{a.out_dir}/model_step{step}.pt'); print(f'saved model_step{step}.pt', flush=True)
-        if step % a.save_every == 0 or step >= a.max_step:
+        if a.stop_step and step >= a.stop_step: done = True
+        if step % a.save_every == 0 or step >= a.max_step or done:
             torch.save({'model': STATE(), 'opt': opt.state_dict(), 'sched': sched.state_dict(), 'step': step, 'args': vars(a),
                         'subs': SUBS, 'classes': SYN, 'enc_paths': ENC_PATHS}, latest + '.tmp')
             os.replace(latest + '.tmp', latest); print(f'saved step {step}', flush=True)
-        if step >= a.max_step: done = True; break
+        if step >= a.max_step or done: done = True; break
 validate_all()
 torch.save({'model': STATE(), 'step': step, 'args': vars(a), 'subs': SUBS, 'classes': SYN, 'enc_paths': ENC_PATHS}, f'{a.out_dir}/model_final.pt')
 if rw_params:                                                                      # 11-20: 영역 가중 정성 · 정량 자동 저장 (사용자 요구)

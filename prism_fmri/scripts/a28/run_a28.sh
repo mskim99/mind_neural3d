@@ -10,7 +10,7 @@
 #  ⑥ yawsel(A21과 같은 절차: 원 GLB 12방위 512² 렌더 + 새 test 토큰) → 밝기 후처리 · 8지표(run_a15.sh base) → 무늬 양 상관(a19_ana --r2)
 SD=$(cd "$(dirname "$0")/.." && pwd); source $SD/common.sh > /dev/null || exit 1
 export CUDA_VISIBLE_DEVICES=0
-A=${A28_DIR:-$W/prism_a28}; NM=${A28_NM:-A28_s1only}; STEPS=${A28_STEPS:-}; mkdir -p $A/logs $A/enc $A/tok $A/check $A/gen $A/yaw
+A=${A28_DIR:-$W/prism_a28}; NM=${A28_NM:-A28_s1only}; STEPS=${A28_STEPS:-}; STOP=${A28_STOP:-0}; mkdir -p $A/logs $A/enc $A/tok $A/check $A/gen $A/yaw
 TR=$MG/repo/third_party/TRELLIS; TM=microsoft/TRELLIS-text-base; PY=$W/venv/bin/python; DR=$W/data/fMRI-Shape; TGT=$W/data/shape_targets
 S3CK=$W/prism_full/aup_app_v384_noshapehead_semblock_nopatch_bank/model_final.pt; P10=$W/ckpt4090/p10/model_final_5090.pt
 FILM=$W/prism_a14/s1/rd_true_l1/film_best.pt; AX=$W/prism_a14/s3/a_cx1_true.json
@@ -22,11 +22,12 @@ ts() { date '+%m-%d %H:%M:%S'; }
 echo "=== A28 시작 $(ts) | 코드 $(cat $A/code/COMMIT)"
 # ① 인코더
 if [ ! -f $A/enc/model_final.pt ]; then
-  $PY - $S3CK $A/enc $PR/train_prism.py "$STEPS" > $A/enc/args.txt 2> $A/enc/args_dropped.txt <<'P'
+  $PY - $S3CK $A/enc $PR/train_prism.py "$STEPS" "$STOP" > $A/enc/args.txt 2> $A/enc/args_dropped.txt <<'P'
 import sys, torch
 ck = torch.load(sys.argv[1], map_location='cpu', weights_only=False); d = dict(ck['args'] if isinstance(ck['args'], dict) else vars(ck['args']))
 d.update(subs='sub-0001', bank=0, film=0, lam_subj=0.0, out_dir=sys.argv[2], resume=False)
 if sys.argv[4]: assert d['max_step'] == 20000; d['max_step'] = int(sys.argv[4])   # 12-21 20:34 사용자: 7명 모델과 같은 바퀴 수 (2,857 step)
+if int(sys.argv[5]): d['stop_step'] = int(sys.argv[5])   # 12-21 20:35 사용자: 스케줄은 20,000 기준 그대로, 7,000 step에서 멈춤
 # 지금 train_prism.py에서 없어진 옵션(12-16 git 정리)은 S-3에서 모두 꺼져 있던 것만 빼도록 확인
 src = open(sys.argv[3]).read(); i = src.index('a = p.parse_args()'); g = {'__file__': sys.argv[3], '__name__': 'x'}
 sys.argv = ['x', '--repo=x', '--data_root=x', '--tgt=x', '--out_dir=x']; exec(src[:i], g); known = {x.dest for x in g['p']._actions}
@@ -58,7 +59,8 @@ for c in new p10; do ck=$A/enc/model_final.pt; [ $c = p10 ] && ck=$P10
 [ -f $A/tok/comp/sub-0001_keep/components.npz ] || (cd $W/MinD-3D && $CPU $PY $PR/infer_prism.py --repo $W/MinD-3D --data_root $DR --ckpt $A/enc/model_final.pt --out $A/tok/comp --subs sub-0001 --split test --save_tokens 0 2>&1 | grep -aE "Error|Traceback|저장|done" | tail -2)
 $CPU $PY $PR/text_prompts.py --comp $A/tok/comp/sub-0001_keep/components.npz --out $A/tok/prompt_text.json
 echo "TOK|train $(ls $A/tok/train/tokens | wc -l) · test $(ls $A/tok/test/tokens | wc -l) | $(ts)"
-# ④ LoRA
+# ④ LoRA — A28_WAIT_LOG가 있으면 그 판의 생성이 끝난 뒤 시작 (GPU 0 하나에 LoRA 둘 · LoRA + 생성이 겹치지 않게)
+if [ -n "${A28_WAIT_LOG:-}" ] && [ ! -f $A/ft/ft_best.pt ]; then echo "WAIT|${A28_WAIT_LOG}의 GEN 기다림 $(ts)"; until grep -aq '^GEN|' $A28_WAIT_LOG; do sleep 120; done; echo "WAIT|끝 $(ts)"; fi
 if [ ! -f $A/ft/ft_best.pt ]; then wait_gpu_free a28_lora
   mgpy $PR/v4_train.py train --cond tok --lora_r 64 --lora_alpha 64 --data $A/tok/train --z $W/prism_g33/z_off --train_list $W/prism_g28/lists/train_uids.txt --val_list $W/prism_g28/lists/val_uids.txt \
     --bs 4 --accum 2 --lr 1e-4 --lr_new 1e-4 --tok_noise 0 --p_uncond 0.1 --seed 1 --ema 0.999 --trellis_repo $TR \
