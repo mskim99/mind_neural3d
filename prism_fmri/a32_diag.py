@@ -82,7 +82,7 @@ TR = [k for k in lst(f'{AN}/core_train_list.txt') if have('sub-0001', k)]
 r1 = run('sub-0001', TR, full=True, metr=False); X1 = r1['fm']; XL1 = r1['fl']; M1 = r1['mean']; M1fm = M1.mean(0).flatten()   # [T, 257, D] · [257 · D]
 log(f'피험자 1 train {len(TR)} Mixed')
 TRa = [i for i, k in enumerate(TR) if uid(k) in APP]; yf = np.array([APP[uid(TR[i])] for i in TRa])
-Xa = X1[TRa]; mu_r = Xa.float().mean(0, keepdim=True); xn = F.normalize(Xa.float() - mu_r, dim=-1); Kr = (xn @ xn.t()).double()
+Xa = X1[TRa]; mu_r = Xa.float().mean(0, keepdim=True); xn = F.normalize(Xa.float() - mu_r, dim=-1); Kr = (xn @ xn.t()).double(); xn = xn.half(); del Xa, X1; torch.cuda.empty_cache()
 LAMS = (0.003, 0.01, 0.03, 0.1, 0.3, 1.0, 3.0); fold = torch.arange(len(TRa), device=dev) % 5; ALPHA = []; RINFO = {}
 def solve(K, T, lam): return torch.linalg.solve(K + lam * K.diagonal().mean() * torch.eye(len(K), device=dev, dtype=torch.float64), T)
 for j in range(2):
@@ -94,28 +94,30 @@ for j in range(2):
     b = int(np.argmax(cv)); ALPHA.append(solve(Kr, Tt, LAMS[b])); RINFO[f's{j + 1}'] = {'lam': LAMS[b], 'cv_r': float(cv[b])}
 log(f'외형 판독기 {RINFO}')
 def read_app(fm):
-    k = F.normalize(fm.float() - mu_r, dim=-1) @ xn.t(); return np.stack([(k.double() @ ALPHA[j])[:, 0].cpu().numpy() for j in range(2)], 1)
+    k = F.normalize(fm.float() - mu_r, dim=-1) @ xn.float().t(); return np.stack([(k.double() @ ALPHA[j])[:, 0].cpu().numpy() for j in range(2)], 1)
 
 # ── P2 정렬 사상: 다른 학습 피험자 train Mixed(자기 평균 뺌) → 피험자 1 Mixed(평균 뺌)
 SRC = a.srcs.split(','); XS, OI, SI, PROTO = [], [], [], {}
 for s in SRC:
     ks = [i for i, k in enumerate(TR) if have(s, k)]; r = run(s, [TR[i] for i in ks], full=True, metr=False)
-    PROTO[s] = r['mean']; c = (r['fl'].float() - r['mean'].mean(0).flatten()).half(); XS.append(c); OI += ks; SI += [s] * len(ks)
+    PROTO[s] = r['mean'].cpu(); c = (r['fl'].float() - r['mean'].mean(0).flatten()).half().cpu(); XS.append(c); del r; OI += ks; SI += [s] * len(ks)
     log(f'P2 원천 {s} {len(ks)}')
-XS = torch.cat(XS); OI = torch.tensor(OI, device=dev); SIa = np.array(SI); Y1c = (XL1.float() - M1fm).half(); del XL1
+XS = torch.cat(XS).pin_memory(); OI = torch.tensor(OI, device=dev); SIa = np.array(SI); Y1c = (XL1.float() - M1fm).half().cpu().pin_memory(); del XL1, r1; torch.cuda.empty_cache()   # 12-22 총괄 05:43: 생성과 같이 → 큰 행렬은 CPU에 두고 조각만 GPU로
 def mm(A_, B_, ca=1024, cb=1024):   # 큰 fp16 행렬끼리 곱을 조각으로 (fp32)
     o = torch.empty(len(A_), len(B_), device=dev)
     for i in range(0, len(A_), ca):
-        Ai = A_[i:i + ca].float()
-        for j in range(0, len(B_), cb): o[i:i + ca, j:j + cb] = Ai @ B_[j:j + cb].float().t()
+        Ai = A_[i:i + ca].to(dev, non_blocking=True).float()
+        for j in range(0, len(B_), cb): o[i:i + ca, j:j + cb] = Ai @ B_[j:j + cb].to(dev, non_blocking=True).float().t()
     return o
 KS = mm(XS, XS).double(); KS = (KS + KS.t()) / 2
 dmean = float(KS.diagonal().mean())
 def agg(beta, idx):   # beta [n, B] (표본별) → 물체별 [1300, B]
     o = torch.zeros(len(TR), beta.shape[1], device=dev, dtype=torch.float64); o.index_add_(0, OI[idx], beta); return o
 def predict(chol, idx, kx):   # kx [B, n] → 사상 출력 [B, 257 · D] (평균 뺀 공간)
-    beta = torch.cholesky_solve(kx.t().double(), chol); Bo = agg(beta, idx).float()
-    return Bo.t() @ Y1c.float()
+    beta = torch.cholesky_solve(kx.t().double(), chol); Bo = agg(beta, idx).float().t()
+    o = torch.zeros(Bo.shape[0], Y1c.shape[1], device=dev)
+    for i in range(0, Y1c.shape[0], 256): o += Bo[:, i:i + 256] @ Y1c[i:i + 256].to(dev, non_blocking=True).float()
+    return o
 LAM2 = (0.01, 0.1, 1.0, 10.0); objf = OI % 5; cv2 = []
 for lam in LAM2:
     sc = []
@@ -124,14 +126,14 @@ for lam in LAM2:
         ch = torch.linalg.cholesky(KS[tr][:, tr] + lam * dmean * torch.eye(len(tr), device=dev, dtype=torch.float64))
         for i in range(0, len(te), 256):
             tt = te[i:i + 256]; pr = predict(ch, tr, KS[tt][:, tr].float())
-            sc.append(F.cosine_similarity(pr, Y1c[OI[tt]].float(), dim=-1).cpu())
+            sc.append(F.cosine_similarity(pr, Y1c[OI[tt].cpu()].to(dev).float(), dim=-1).cpu())
     cv2.append(float(torch.cat(sc).mean())); log(f'P2 λ {lam} 겹 밖 cos {cv2[-1]:.4f}')
 LAMP2 = LAM2[int(np.argmax(cv2))]; CH = {}
 def chol_excl(sub):
     if sub not in CH:
         idx = torch.from_numpy(np.where(SIa != sub)[0]).to(dev)
-        CH[sub] = (torch.linalg.cholesky(KS[idx][:, idx] + LAMP2 * dmean * torch.eye(len(idx), device=dev, dtype=torch.float64)), idx)
-    return CH[sub]
+        CH[sub] = (torch.linalg.cholesky(KS[idx][:, idx] + LAMP2 * dmean * torch.eye(len(idx), device=dev, dtype=torch.float64)).cpu(), idx)
+    return CH[sub][0].to(dev), CH[sub][1]
 def fn_p1b(em): return lambda o: o - em + M1
 def fn_p2(em, sub):
     ch, idx = chol_excl(sub)

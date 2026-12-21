@@ -9,7 +9,7 @@ CK=$W/prism_a28/vit_7000/enc/model_final.pt; WL=$W/prism_a28/ns7000/logs/run.log
 CPU="taskset -c 6-11,18-23 nice -n 10 ionice -c2 -n7"
 ts() { date '+%m-%d %H:%M:%S'; }
 echo "=== A32 진단 대기 $(ts) | 코드 $(cat $A/code/COMMIT 2>/dev/null) | 인코더 $(md5sum < $CK | cut -c1-8)"
-until grep -aq '^GEN|apac' $WL || grep -aq 'A28NS_END\|멈춤' $WL; do sleep 60; done
+[ "${A32_NOW:-0}" = 1 ] || until grep -aq "^GEN|apac" $WL || grep -aq "A28NS_END\|멈춤" $WL; do sleep 60; done   # 총괄 05:43: A32_NOW=1이면 생성 안 기다리고 바로
 echo "=== A32 진단 시작 $(ts)"; wait_gpu_free a32_diag
 for L in vit mixed; do echo "=== 자리 $L $(ts)"   # vit = ViT 인코더 출력(이 모델 Semantic이 주로 가는 길) · mixed = 인계 정의(SV Encoder 출력)
   (cd $W/MinD-3D && export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 && $CPU $PY $PR/a32_diag.py --repo $W/MinD-3D --data_root $DR --ckpt $CK --prism $PR \
