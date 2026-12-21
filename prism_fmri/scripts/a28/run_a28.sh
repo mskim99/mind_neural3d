@@ -10,7 +10,7 @@
 #  ⑥ yawsel(A21과 같은 절차: 원 GLB 12방위 512² 렌더 + 새 test 토큰) → 밝기 후처리 · 8지표(run_a15.sh base) → 무늬 양 상관(a19_ana --r2)
 SD=$(cd "$(dirname "$0")/.." && pwd); source $SD/common.sh > /dev/null || exit 1
 export CUDA_VISIBLE_DEVICES=0
-A=$W/prism_a28; mkdir -p $A/logs $A/enc $A/tok $A/check $A/gen $A/yaw
+A=${A28_DIR:-$W/prism_a28}; NM=${A28_NM:-A28_s1only}; STEPS=${A28_STEPS:-}; mkdir -p $A/logs $A/enc $A/tok $A/check $A/gen $A/yaw
 TR=$MG/repo/third_party/TRELLIS; TM=microsoft/TRELLIS-text-base; PY=$W/venv/bin/python; DR=$W/data/fMRI-Shape; TGT=$W/data/shape_targets
 S3CK=$W/prism_full/aup_app_v384_noshapehead_semblock_nopatch_bank/model_final.pt; P10=$W/ckpt4090/p10/model_final_5090.pt
 FILM=$W/prism_a14/s1/rd_true_l1/film_best.pt; AX=$W/prism_a14/s3/a_cx1_true.json
@@ -22,10 +22,11 @@ ts() { date '+%m-%d %H:%M:%S'; }
 echo "=== A28 시작 $(ts) | 코드 $(cat $A/code/COMMIT)"
 # ① 인코더
 if [ ! -f $A/enc/model_final.pt ]; then
-  $PY - $S3CK $A/enc $PR/train_prism.py > $A/enc/args.txt 2> $A/enc/args_dropped.txt <<'P'
+  $PY - $S3CK $A/enc $PR/train_prism.py "$STEPS" > $A/enc/args.txt 2> $A/enc/args_dropped.txt <<'P'
 import sys, torch
 ck = torch.load(sys.argv[1], map_location='cpu', weights_only=False); d = dict(ck['args'] if isinstance(ck['args'], dict) else vars(ck['args']))
 d.update(subs='sub-0001', bank=0, film=0, lam_subj=0.0, out_dir=sys.argv[2], resume=False)
+if sys.argv[4]: assert d['max_step'] == 20000; d['max_step'] = int(sys.argv[4])   # 12-21 20:34 사용자: 7명 모델과 같은 바퀴 수 (2,857 step)
 # 지금 train_prism.py에서 없어진 옵션(12-16 git 정리)은 S-3에서 모두 꺼져 있던 것만 빼도록 확인
 src = open(sys.argv[3]).read(); i = src.index('a = p.parse_args()'); g = {'__file__': sys.argv[3], '__name__': 'x'}
 sys.argv = ['x', '--repo=x', '--data_root=x', '--tgt=x', '--out_dir=x']; exec(src[:i], g); known = {x.dest for x in g['p']._actions}
@@ -78,7 +79,7 @@ for try in 1 2; do [ $(ls $Y/render/*/11.png 2>/dev/null | wc -l) -ge 104 ] && b
     --views $(seq -s, 0 30 330 | sed 's/\([0-9]*\)/\1:30/g') --metallic0 > $A/logs/yawrender.log 2>&1; done
 [ -f $Y/yawsel.json ] || { wait_gpu_free a28_yaw; mgpy $PR/trellis_tools.py yawsel --trellis_repo $TR --frames $Y/render --pred $A/tok/test/tokens --out $Y --nview 12 2>&1 | grep -aE "YAWSEL_DONE|Error|없음"; }
 [ -f $Y/yawsel.json ] || { echo "yawsel 없음 — 멈춤"; exit 1; }
-AD=$A/pp NM=A28_s1only bash $SD/a15/run_a15.sh base 1 $O $Y/yawsel.json 2>&1 | grep -aE "^(===|IT|EVAL)"
+AD=$A/pp NM=$NM bash $SD/a15/run_a15.sh base 1 $O $Y/yawsel.json 2>&1 | grep -aE "^(===|IT|EVAL)"
 $PY $SD/../a19_ana.py --G $A/gen --app_npz $W/prism_a9/app_target_global.npz --frames $W/data/shape_targets/frames --test_list $DR/annotations/core_test_list.txt \
-  --subs 1 --seeds 42 --r2 "full_s1_42=A28_s1only,noP_s1_42=A19_noP_s1,noS_s1_42=A14S3_a14_s1,base_s1_42=a12_Rnb" --out $A/ana_r2.json 2>&1 | grep -aE "^\[Δr|DONE|Error"
+  --subs 1 --seeds 42 --r2 "full_s1_42=$NM,noP_s1_42=A19_noP_s1,noS_s1_42=A14S3_a14_s1,base_s1_42=a12_Rnb" --out $A/ana_r2.json 2>&1 | grep -aE "^\[Δr|DONE|Error"
 echo "=== A28_END $(ts)"
