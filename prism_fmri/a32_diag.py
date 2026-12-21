@@ -103,7 +103,7 @@ for s in SRC:
     PROTO[s] = r['mean'].cpu(); c = (r['fl'].float() - r['mean'].mean(0).flatten()).half().cpu(); XS.append(c); del r; OI += ks; SI += [s] * len(ks)
     log(f'P2 원천 {s} {len(ks)}')
 XS = torch.cat(XS).pin_memory(); OI = torch.tensor(OI, device=dev); SIa = np.array(SI); Y1c = (XL1.float() - M1fm).half().cpu().pin_memory(); del XL1, r1; torch.cuda.empty_cache()   # 12-22 총괄 05:43: 생성과 같이 → 큰 행렬은 CPU에 두고 조각만 GPU로
-def mm(A_, B_, ca=1024, cb=1024):   # 큰 fp16 행렬끼리 곱을 조각으로 (fp32)
+def mm(A_, B_, ca=256, cb=256):   # 큰 fp16 행렬끼리 곱을 조각으로 (fp32)
     o = torch.empty(len(A_), len(B_), device=dev)
     for i in range(0, len(A_), ca):
         Ai = A_[i:i + ca].to(dev, non_blocking=True).float()
