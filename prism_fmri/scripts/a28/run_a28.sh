@@ -22,16 +22,26 @@ ts() { date '+%m-%d %H:%M:%S'; }
 echo "=== A28 시작 $(ts) | 코드 $(cat $A/code/COMMIT)"
 # ① 인코더
 if [ ! -f $A/enc/model_final.pt ]; then
-  $PY - $S3CK $A/enc > $A/enc/args.txt <<'P'
+  $PY - $S3CK $A/enc $PR/train_prism.py > $A/enc/args.txt 2> $A/enc/args_dropped.txt <<'P'
 import sys, torch
 ck = torch.load(sys.argv[1], map_location='cpu', weights_only=False); d = dict(ck['args'] if isinstance(ck['args'], dict) else vars(ck['args']))
 d.update(subs='sub-0001', bank=0, film=0, lam_subj=0.0, out_dir=sys.argv[2], resume=False)
-out = []
+# 지금 train_prism.py에서 없어진 옵션(12-16 git 정리)은 S-3에서 모두 꺼져 있던 것만 빼도록 확인
+src = open(sys.argv[3]).read(); i = src.index('a = p.parse_args()'); g = {'__file__': sys.argv[3], '__name__': 'x'}
+sys.argv = ['x', '--repo=x', '--data_root=x', '--tgt=x', '--out_dir=x']; exec(src[:i], g); known = {x.dest for x in g['p']._actions}
+SUB_OPT = {'share_on', 'share_temp', 'share_warm', 'pair_k', 'tc_lr', 'enc_lr'}   # 각자 스위치(lam_share · paired · lam_tc · enc_unfreeze)가 0일 때만 쓰이는 값
+out, drop = [], []
 for k, v in d.items():
+    if k not in known:
+        assert k in SUB_OPT or v in (0, 0.0, '', False, None), f'꺼져 있지 않은 옵션이 없어짐: {k}={v}'
+        drop.append(f'{k}={v}'); continue
     if isinstance(v, bool): out += [f'--{k}'] if v else []
     else: out.append(f'--{k}={v}')
-print('\n'.join(out))
+for k in ('lam_share', 'paired', 'lam_tc', 'enc_unfreeze'): assert not d.get(k), k
+print('\n'.join(out)); print('뺀 옵션 (S-3에서 꺼져 있던 것):', ' '.join(drop), file=sys.stderr)
 P
+  [ -s $A/enc/args.txt ] || { echo "인자 만들기 실패 — $(cat $A/enc/args_dropped.txt | tail -2)"; exit 1; }
+  echo "DROP|$(cat $A/enc/args_dropped.txt)"
   echo "ARGS|$(tr '\n' ' ' < $A/enc/args.txt)"
   wait_gpu_free a28_enc
   (cd $W/run && export OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 && $CPU $PY $PR/train_prism.py $(cat $A/enc/args.txt) > $A/logs/enc.log 2>&1)
