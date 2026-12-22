@@ -59,7 +59,7 @@ def process(uid):
     z = enc(st, sample_posterior=False); assert torch.isfinite(z.feats).all()
     np.savez_compressed(o, feats=z.feats.cpu().numpy().astype(np.float32), coords=z.coords[:, 1:].cpu().numpy().astype(np.uint8))
     print(f'E|{uid}|칸 {len(vox)}|{time.time() - t0:.1f}s|{time.strftime("%H:%M:%S")}', flush=True)
-def ready(u): d = f'{a.renders}/{u}'; return os.path.exists(f'{d}/transforms.json') and len([f for f in os.listdir(d) if f.endswith('.png')]) == NV and time.time() - os.path.getmtime(f'{d}/transforms.json') > 5
+def ready(u): d = f'{a.renders}/{u}'; return os.path.exists(f'{d}/OK') and os.path.exists(f'{d}/transforms.json') and len([f for f in os.listdir(d) if f.endswith('.png')]) == NV and time.time() - os.path.getmtime(f'{d}/transforms.json') > 5
 U = [l.strip() for l in open(a.uids) if l.strip()]
 while True:
     L = [u for u in U if not os.path.exists(f'{a.out}/{u}.npz')]; R = [u for u in L if ready(u)]

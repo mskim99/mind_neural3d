@@ -28,6 +28,7 @@ def work():
         t = time.time(); obj = f'{a.mesh}/{SYN[u]}/{u}/models/model_normalized.obj'
         r = subprocess.run([a.blender, '-b', '-P', a.script, '--', '--views', json.dumps(views(u)), '--object', obj, '--resolution', '512', '--output_folder', f'{a.out}/{u}', '--engine', 'CYCLES', '--save_mesh'], capture_output=True, text=True, errors='replace')
         K[0] += 1; el = time.time() - t0; ok = done(u)
+        if ok: open(f'{a.out}/{u}/OK', 'w').close()   # 다 된 물체 표시 (로컬 렌더와 같은 약속)
         print(f'{"R" if ok else "FAIL"}|{K[0]}/{n0}|{u}|{time.time() - t:.0f}s|평균 {el / K[0]:.1f}s/개|끝 {time.strftime("%m-%d %H:%M", time.localtime(time.time() + el / K[0] * (n0 - K[0])))}' + ('' if ok else '|' + (r.stdout[-300:] + r.stderr[-300:]).replace('\n', ' ')), flush=True)
 T = [threading.Thread(target=work) for _ in range(a.jobs)]; [t.start() for t in T]; [t.join() for t in T]
 print(f'=== A43_RENDER_DONE {time.strftime("%H:%M:%S")} | {time.time() - t0:.0f}s', flush=True)
