@@ -6,7 +6,7 @@ export CUDA_VISIBLE_DEVICES=0; P=$W/prism_a43/code/prism_fmri; LAT=$W/prism_a03/
 M=$1; shift
 case $M in
 render) OMP_NUM_THREADS=2 $W/venv/bin/python $P/a43_render.py --uids $1 --mesh $2 --out $3 --ann $ANN --blender $W/tools/blender-4.2.3-linux-x64/blender --script $P/b0/blender_render_b0.py --jobs ${4:-3};;
-encode) (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python $P/a43_encode.py --uids $1 --renders $2 --out $3 --watch ${4:-0} --lat $LAT --trellis_repo $MG/repo/third_party/TRELLIS) 2>&1 | grep -aE '^E\||ENC_DONE|Error|Traceback|assert';;
+encode) (cd $MG && source $MG/mg_guard.sh > /dev/null && export HF_HUB_OFFLINE=1 && python $P/a43_encode.py --uids $1 --renders $2 --out $3 --watch ${4:-0} --lat $LAT --trellis_repo $MG/repo/third_party/TRELLIS) 2>&1 | grep -aE '^E\||ENC_DONE|[Ee]rror|Traceback';;
 cmp) $W/venv/bin/python - $1 $2 $LAT <<'P'
 import sys, numpy as np
 # 원본 메시를 다시 렌더 · 인코딩한 것이 옛 잠재와 같은가. 기준 비교 = 물체끼리의 차

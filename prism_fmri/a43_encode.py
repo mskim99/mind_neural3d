@@ -13,6 +13,12 @@ sys.path.insert(0, a.trellis_repo)
 import torch, torch.nn.functional as F
 from concurrent.futures import ThreadPoolExecutor
 torch.set_grad_enabled(False)
+import xformers.ops as xops   # 5090(sm_120)은 xformers flash가 안 돎 → cutlass (a14_s1_train.py와 같음). DINOv2 불러오기 전에
+from xformers.ops import fmha
+_mea = xops.memory_efficient_attention
+def _mea_cutlass(q, k, v, attn_bias=None, p=0.0, scale=None, *, op=None, **kw):
+    return _mea(q, k, v, attn_bias, p, scale, op=op if op is not None else (fmha.cutlass.FwOp, fmha.cutlass.BwOp), **kw)
+xops.memory_efficient_attention = _mea_cutlass; fmha.memory_efficient_attention = _mea_cutlass
 import utils3d
 from PIL import Image
 from torchvision import transforms
