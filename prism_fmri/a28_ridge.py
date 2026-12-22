@@ -9,7 +9,7 @@ import os, sys, json, argparse, numpy as np, torch
 import torch.nn.functional as F
 p = argparse.ArgumentParser()
 for k in ('repo', 'data_root', 'ckpt', 'prism', 'app_npz', 'out'): p.add_argument('--' + k, required=True)
-p.add_argument('--sub', default='sub-0001'); p.add_argument('--eval_sub', default=''); p.add_argument('--eval_list', default='')
+p.add_argument('--sub', default='sub-0001'); p.add_argument('--eval_sub', default=''); p.add_argument('--eval_list', default=''); p.add_argument('--fit_exclude', default='')   # A43: 맞춤에서 뺄 uid 목록 (검증 물체의 a를 그 물체 없이 맞춘 판독기로)
 p.add_argument('--bs', type=int, default=8); p.add_argument('--name', default='a_ridge')
 p.add_argument('--feat', default='vit', choices=['vit', 'mixed'])   # vit = feat_norm 뒤(Temporal Stem 입력) · mixed = SV Encoder 출력 Mixed Features (A36, 사용자 12-22 01:03, 4090 A35 hook과 같은 자리)
 a = p.parse_args(); sys.path.insert(0, a.prism); sys.path.insert(0, '.'); dev = 'cuda'; os.makedirs(a.out, exist_ok=True)
@@ -36,6 +36,7 @@ def feats(sub, keys):
 have = lambda sub, k: os.path.exists(os.path.join(a.data_root, sub, 'npy_data', k + '.npy'))
 AN = os.path.join(a.data_root, 'annotations')
 TR = [k for k in lst(f'{AN}/core_train_list.txt') if have(a.sub, k) and uid(k) in APP]
+if a.fit_exclude: _x = {uid(k) for k in lst(a.fit_exclude)}; TR = [k for k in TR if uid(k) not in _x]
 if a.eval_sub: EV = [k for k in lst(a.eval_list) if have(a.eval_sub, k)]; esub = a.eval_sub
 else: EV = [k for k in lst(a.eval_list or f'{AN}/core_test_list.txt') if have(a.sub, k)]; esub = a.sub
 Xtr = feats(a.sub, TR); Xev = feats(esub, EV)
@@ -53,7 +54,7 @@ def sign(x, y, c):
     m = (x != 0) & (y != 0); return float((np.sign(x[m]) == np.sign(y[m])).mean())
 yf = np.array([APP[uid(k)] for k in TR]); eu = [uid(k) for k in EV]; ec = [k.split('/')[0] for k in EV]
 yt = np.array([APP[u] if u in APP else [np.nan, np.nan] for u in eu]); ok = ~np.isnan(yt[:, 0])
-n = len(TR); fold = torch.arange(n, device=dev) % 5; P = np.zeros((len(EV), 2)); info = {'ckpt': a.ckpt, 'sub': a.sub, 'eval_sub': esub, 'n_fit': n, 'n_eval': len(EV), 'frames': FR, 'pool': 'token_flatten', 'feat': a.feat}
+n = len(TR); fold = torch.arange(n, device=dev) % 5; P = np.zeros((len(EV), 2)); info = {'ckpt': a.ckpt, 'sub': a.sub, 'eval_sub': esub, 'n_fit': n, 'fit_exclude': a.fit_exclude, 'n_eval': len(EV), 'frames': FR, 'pool': 'token_flatten', 'feat': a.feat}
 for j in range(2):
     Tt = torch.as_tensor(yf[:, j], device=dev, dtype=torch.float64)[:, None]; cv, OOF = [], []
     for lam in LAMS:
