@@ -89,6 +89,7 @@ for i, u in enumerate(V):
         for k in range(6):
             img = (rnd.render(gs, EX[k], IN[k])['color'].float().clamp(0, 1).permute(1, 2, 0).cpu().numpy() * 255).round().astype(np.uint8)
             if k == 0: Image.fromarray(img).save(f'{a.out}/r0/{u}.png')
+            os.makedirs(f'{a.out}/v', exist_ok=True); Image.fromarray(img).save(f'{a.out}/v/{u}_{k}.png')   # 12-23 A43: 얼룩 식(6뷰)용으로 모든 뷰 저장
             fg = img.min(2) < 235; CV.append(float((fg & M[k]).sum() / max(M[k].sum(), 1))); px = img[fg].astype(np.float32)
             if len(px): BR.append(float(px.mean())); SA.append(float(((px.max(1) - px.min(1)) / 255).mean()))
             r_ = tex_np(np.ascontiguousarray(img[..., ::-1]))
