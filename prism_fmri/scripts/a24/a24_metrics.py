@@ -10,7 +10,7 @@ from scipy import linalg
 ap = argparse.ArgumentParser()
 ap.add_argument('--sets', required=True)  # "1:base:a12_Rnb,1:all:A14S3_a14_s1,..."
 ap.add_argument('--out_root', default='/home/oem/jhj/fair_eval/fair_eval/out')
-ap.add_argument('--gt', default='/home/oem/jhj/fair_eval/fair_eval/gt_render/R2')
+ap.add_argument('--gt', default='/home/oem/jhj/fair_eval/fair_eval/gt_render/R2fix')   # 12-23: 고친 GT
 ap.add_argument('--frames', default='/home/oem/jhj/MinD-3D++/data/shape_targets/frames')
 ap.add_argument('--out', required=True)
 ap.add_argument('--no_sifid', action='store_true')

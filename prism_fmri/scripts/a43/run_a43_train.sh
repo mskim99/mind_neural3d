@@ -15,8 +15,8 @@ case $1 in
 masks) masks $2;; ridge) ridge;;
 chain)
   until grep -q A43_MAIN_END $D/main.log; do sleep 10; done
-  for k in train val; do cp $W/prism_a03/lat150/${k}_uids.txt $M/${k}_uids.txt; done
-  grep -vxF -f $W/prism_a03/lat150/val_uids.txt $M/train_uids.txt | while read u; do [ -f $W/prism_a03/lat150/$u.npz ] && echo $u; done > $M/tr.txt
+  for k in train val; do cp $N/${k}_uids.txt $M/${k}_uids.txt; done
+  grep -vxF -f $N/val_uids.txt $M/train_uids.txt | while read u; do [ -f $N/$u.npz ] && echo $u; done > $M/tr.txt
   miss=$(cat $M/tr.txt $D/chk/val.txt | while read u; do [ -s $N/$u.npz ] || echo $u; done); echo "학습 $(grep -c . $M/tr.txt) · 검증 $(grep -c . $D/chk/val.txt) · 새 잠재 없는 것 $(echo -n "$miss" | grep -c .) | $(date '+%m-%d %H:%M:%S')"
   [ -z "$miss" ] || { echo "$miss" | head; echo CHAIN_STOP; exit 1; }
   [ $(grep -c . $M/tr.txt) = 1112 ] || { echo "학습 목록 수가 1,112가 아님"; echo CHAIN_STOP; exit 1; }
