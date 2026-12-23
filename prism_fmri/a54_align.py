@@ -76,7 +76,7 @@ if a.holdout:
 TR = [k for k in ALL if k not in set(HOLD)]; SRC = a.srcs.split(',')
 assert all(have(s, k) for s in ['sub-0001'] + SRC for k in ALL); log(f'학습 물체 {len(TR)} · 검증 {len(HOLD)}')
 if a.hold_csv:   # 학습 때 적힌 검증 물체 목록 · 본인 맞힘과 대조
-    R_ = [r for r in csv.DictReader(open(a.hold_csv)) if r['step'] == '10000']; assert {r['key'] for r in R_} == set(HOLD) and len(R_) == len(HOLD)
+    R_ = list({r['key']: r for r in csv.DictReader(open(a.hold_csv)) if r['step'] == '10000'}.values()); assert {r['key'] for r in R_} == set(HOLD)   # 마지막 step은 두 번 적혀 있음 (정기 + 끝)
     d = run('sub-0001', HOLD, metr=True); log(f'검증 목록 같음 | 피험자 1 본인 범주 {d["hit"].mean():.4f} (학습 기록 {np.mean([float(r["hit"]) for r in R_]):.4f}) · 1−cos {d["cos"].mean():.4f} (기록 {np.mean([float(r["tok_cos"]) for r in R_]):.4f})')
 r1 = run('sub-0001', TR); M1 = r1['mean']; Y = r1['fl'].float() - M1.mean(0).flatten(); Kyy = (Y @ Y.t()).double(); Yh = Y.half(); del Y, r1
 XS, SI = [], []
