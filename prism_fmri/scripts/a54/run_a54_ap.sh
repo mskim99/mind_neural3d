@@ -1,5 +1,5 @@
 #!/bin/bash
-# A54 2단계 (총괄 "2단계 시작" 뒤에만): 새 앞단(A52 피험자 1) 모델, 새 사람 AP(피험자 9) 104개 끔 · 켬 — 생성 → 형상(CD · EMD · FPD) 먼저 → 밝기 후처리 + 8지표
+# A54 2단계 (총괄 "2단계 시작" 뒤에만): 새 앞단(A52 피험자 1) 모델, 새 사람 AP(피험자 9) 104개 끔 · 켬 — 생성 → 방향 고르기 → 형상 지표(CD · EMD · FPD)만 (사용자 12-23: 8지표 필요 없음)
 #  생성 = A52와 같은 인자(시드 42, 문장 "a {예측 category}", 모듈 없음, 형상 LoRA = ft_best.pt). 토큰은 AP · APAC 둘 다 만듦(APAC 생성은 4090)
 # 사용: START=1 VAR=<P1a|P1b|P2|P1a_P2> setsid -f bash run_a54_ap.sh > logs/ap.log   (CHECK=1이면 입력만 확인하고 끝)
 SD=$(cd "$(dirname "$0")/.." && pwd); source $SD/common.sh > /dev/null || exit 1
@@ -23,7 +23,7 @@ if [ ! -f $D/tok/dump.json ]; then wait_gpu_free a54_tok
 grep -q "\"variant\": \"$VAR\"" $D/tok/dump.json || { echo "토큰의 방식이 $VAR가 아님 — 멈춤"; exit 1; }
 for u in ap_off ap_on apac_off apac_on; do $PY $PR/text_prompts.py --comp $D/tok/$u/components.npz --out $D/tok/$u/prompt_text.json > /dev/null; done
 echo "TOK|$(for u in ap_off ap_on apac_off apac_on; do echo -n "$u $(ls $D/tok/$u/tokens | wc -l) "; done)|$(ts)"
-# ② 평가 줄 (세트마다 하나, 생성이 끝나면): 12방위 → 방향 → 형상 지표 → 밝기 후처리 + 8지표
+# ② 평가 줄 (세트마다 하나, 생성이 끝나면): 12방위 → 방향 → 형상 지표
 ev() { local c=$1 O=$D/gen/$1 Y=$D/yaw/$1 NM=A54_ap_$1; mkdir -p $Y
   until [ -f $D/q/$c.gen ] || [ -f $D/q/$c.fail ]; do sleep 20; done; [ -f $D/q/$c.fail ] && return
   ls $O/*/*.glb > $Y/list.txt
@@ -33,9 +33,7 @@ ev() { local c=$1 O=$D/gen/$1 Y=$D/yaw/$1 NM=A54_ap_$1; mkdir -p $Y
   [ -f $Y/yawsel.json ] || { echo "EV|$c|방향 고르기 실패|$(ts)"; return; }
   $PY $PR/yaw_apply.py --glb $O --sel $Y/yawsel.json --out $Y/glb > /dev/null
   FE_SKIP_TEX=1 bash $FE/run_eval.sh ${NM}_shape $Y/glb glb 0 > $D/logs/shape_$c.log 2>&1
-  echo "SHAPE|$c|$(grep -E '^(CD|EMD|FPD)	' $FE/out/${NM}_shape/values.txt | tr -s ' \t\n' ' ')|$(ts)"; touch $D/q/$c.shape
-  AD=$D/pp/$c NM=$NM bash $SD/a15/run_a15.sh base 9 $O $Y/yawsel.json 2>&1 | grep -aE "^(IT|EVAL|===)"
-  echo "FULL|$c|$(grep -aE '^R2\|(2way|10way|LPIPS|PSNR|SSIM)|^(CD|EMD|FPD)	' $FE/out/$NM/values.txt | tr -s ' \t\n' ' ')|GT $(cat $FE/out/$NM/gt.txt)|$(ts)"; touch $D/q/$c.done; }
+  echo "SHAPE|$c|$(grep -E '^(CD|EMD|FPD)	' $FE/out/${NM}_shape/values.txt | tr -s ' \t\n' ' ')|$(ts)"; if grep -q "^FPD	" $FE/out/${NM}_shape/values.txt; then touch $D/q/$c.done; else echo "EV|$c|형상 지표 실패"; fi; }
 rm_marks=$(ls $D/q/*.fail 2>/dev/null); [ -z "$rm_marks" ] || { echo "지난 실패 표시 있음: $rm_marks — 멈춤"; exit 1; }
 ev off > $D/logs/ev_off.log 2>&1 & ev on > $D/logs/ev_on.log 2>&1 &
 # ③ 생성 (한 줄로)
@@ -43,4 +41,4 @@ for c in off on; do O=$D/gen/$c; mkdir -p $O
   for try in 1 2 3; do [ $(ls $O/*/*.glb 2>/dev/null | wc -l) = 104 ] && break; wait_gpu_free a54_gen
     mgpy $PR/trellis_tools.py gen --trellis_repo $TR --pred $D/tok/ap_$c/tokens --slat_text $D/tok/ap_$c/prompt_text.json --text_model microsoft/TRELLIS-text-base --seed 42 --ss_ft $FT --save_occ 1 --save_slat 1 --out $O >> $D/logs/gen_$c.log 2>&1; done
   n=$(ls $O/*/*.glb 2>/dev/null | wc -l); echo "GEN|$c|$n / 104|$(ts)"; [ $n = 104 ] && touch $D/q/$c.gen || touch $D/q/$c.fail; done
-wait; cat $D/logs/ev_off.log $D/logs/ev_on.log | grep -aE "^(SHAPE|FULL|EV)"; echo "=== A54_AP_END $(ts)"
+wait; cat $D/logs/ev_off.log $D/logs/ev_on.log | grep -aE "^(SHAPE|EV)"; [ -f $D/q/off.done ] && [ -f $D/q/on.done ] && $PY $PR/a54_pair.py $FE/out A54_ap_on_shape A54_ap_off_shape A54_ap_on_shape A32_ap_P2 A54_ap_off_shape A28_ap_s1only; echo "=== A54_AP_END $(ts)"
