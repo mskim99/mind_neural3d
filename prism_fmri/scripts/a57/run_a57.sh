@@ -30,7 +30,7 @@ $PY $PR/text_prompts.py --comp $A/tok/comp/${S}_keep/components.npz --out $A/tok
 [ $(ls $A/tok/test/tokens | wc -l) = 104 ] && [ $(ls $A/tok/train/tokens | wc -l) = 1300 ] && [ -s $A/tok/prompt_text.json ] || { echo "토큰 · 문장 부족 — 멈춤"; exit 1; }
 echo "TOK|피험자 $k|$(ts)"
 # ② LoRA
-if ! grep -aq TRAIN_DONE $A/logs/lora.log 2>/dev/null; then wait_gpu_free a57_lora; wait_mem 23500
+if ! grep -aq TRAIN_DONE $A/logs/lora.log 2>/dev/null; then wait_gpu_free a57_lora; until flock -n $W/gpu_heavy.lock true; do sleep 10; done; wait_mem 23500   # 앞 피험자의 텍스처 지표(잠금을 쥔 채 메모리를 천천히 씀)가 끝난 뒤에 시작
   mgpy $PR/v4_train.py train --cond tok --lora_r 64 --lora_alpha 64 --data $A/tok/train --z $W/prism_g33/z_off --train_list $W/prism_g28/lists/train_uids.txt --val_list $W/prism_g28/lists/val_uids.txt \
     --bs 4 --accum 2 --lr 1e-4 --lr_new 1e-4 --tok_noise 0 --p_uncond 0.1 --seed 1 --ema 0.999 --trellis_repo $TR --steps 4000 --val_every 500 --save_best 1 --save "" --out $A/ft > $A/logs/lora.log 2>&1
   [ -f $A/ft/ft_best.pt ] && grep -aq TRAIN_DONE $A/logs/lora.log || { echo "LoRA 실패 — 멈춤 $(ts) $(grep -a -m2 -E 'Error|Traceback' $A/logs/lora.log)"; exit 1; }; fi
