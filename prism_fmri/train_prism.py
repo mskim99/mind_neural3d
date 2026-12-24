@@ -39,7 +39,7 @@ p.add_argument('--sem_clip', default='front', choices=['front', 'back'])   # fro
 p.add_argument('--sem_pool', default='attn', choices=['attn', 'mean'])
 p.add_argument('--v_patch', type=int, default=1)   # 12-01 S-2: 0이면 디코더 메모리에서 Variational patch 토큰 빼기 (V cross-attention 없음, --var_heads none과 같이)
 p.add_argument('--front', default='full', choices=['full', 'none', 'branch'])   # A40: 앞단(Temporal Stem · SV Encoder) 빼기
-p.add_argument('--sem_read', default='both', choices=['both', 'lin', 'cnx'])   # A70: Semantic 읽기 (prism.set_sem_read)
+p.add_argument('--sem_read', default='both', choices=['both', 'lin', 'cnx', 'dcv', 'dcvg'])   # A70 · A71: Semantic 읽기 (prism.set_sem_read)
 p.add_argument('--sem_block', type=int, default=0)   # 11-30 S-1: Semantic (+) 뒤 벡터 잔차 블록 개수 (LN → FFN, 마지막 0 초기화), 0이면 지금 그대로   # 11-30 F-4: mean = Semantic attention pooling 대신 파라미터 없는 패치 평균
 p.add_argument('--var_heads', default='sr', choices=['sr', 'csr', 'sil', 'view', 'shape', 'none'])   # 11-30 F-4: none = Variational head(Shape Head) · L_var · Aggregate 없음   # sr: Scale + 3D 크기 비율 (11-06) / csr: 이전 Center · Scale · Rotate / sil · view: 변하는 정보 (11-09)
 p.add_argument('--view_tgt', default='')      # sil · view 정답 npz (build_view_targets.py)
@@ -399,7 +399,7 @@ while not done:
         if step in SAVE_STEPS:
             torch.save({'model': STATE(), 'step': step, 'args': vars(a), 'subs': SUBS, 'classes': SYN, 'enc_paths': ENC_PATHS}, f'{a.out_dir}/model_step{step}.pt'); print(f'saved model_step{step}.pt', flush=True)
         if a.stop_step and step >= a.stop_step: done = True
-        if step % a.save_every == 0 or step >= a.max_step or done:
+        if a.save_every > 0 and (step % a.save_every == 0 or step >= a.max_step or done):   # A71: --save_every 0이면 model_latest를 안 씀 (model_final만, 디스크 여유가 적을 때)
             torch.save({'model': STATE(), 'opt': opt.state_dict(), 'sched': sched.state_dict(), 'step': step, 'args': vars(a),
                         'subs': SUBS, 'classes': SYN, 'enc_paths': ENC_PATHS}, latest + '.tmp')
             os.replace(latest + '.tmp', latest); print(f'saved step {step}', flush=True)

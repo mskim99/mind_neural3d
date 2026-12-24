@@ -355,8 +355,9 @@ class Prism(nn.Module):
         """A70: Semantic 벡터 읽는 법. 다 만든 뒤 갈아 끼워 나머지 모듈 초기값 · 난수 순서는 'both'와 같음 (set_front 다음에 부름).
         both = Attn Pool → MLP에 Patch Linear를 더함 (이전 그대로) / lin = Patch Linear만 / cnx = 16×16 격자에서 ConvNeXt 블록 × 2(1024채널) → Patch Linear.
         lin · cnx는 sem_vlin을 PyTorch 기본 초기화로(0이면 정규화 앞 벡터가 0), cnx 블록은 f2를 0으로 시작해 처음에는 lin과 같은 출력"""
-        assert mode in ('both', 'lin', 'cnx'); self.sem_read = mode
+        assert mode in ('both', 'lin', 'cnx', 'dcv', 'dcvg'); self.sem_read = mode
         if mode == 'both': return
+        if mode in ('dcv', 'dcvg'): return self._set_sem_dcv(mode == 'dcvg')
         assert self.mem == 'branch' and hasattr(self, 'sem_vlin') and not hasattr(self, 'sem_lin') and not hasattr(self, 'rw'), 'A70은 mem branch · vit_lin에서만'
         del self.sem_pool, self.sem_clip_proj; K = len(self.sem_vlin)
         with torch.random.fork_rng(devices=[]):
@@ -366,6 +367,25 @@ class Prism(nn.Module):
                 self.sem_cnx = nn.ModuleList([nn.Sequential(ConvNeXtBlock(1024), ConvNeXtBlock(1024)) for _ in range(K)])
                 for q in self.sem_cnx:
                     for b in q: nn.init.zeros_(b.f2.weight); nn.init.zeros_(b.f2.bias)
+
+    def _set_sem_dcv(self, grid):
+        """A71: 작은 conv. ViT 출력 프레임 평균 patch(16×16 × 1024) → Down Stage(LN → Conv 2×2 stride 2, 128채널) → ConvNeXt 블록 × 2 → 펼침 → Linear(8192 → 1024) = Semantic 벡터(L_sem) → sem_tok.
+        dcv = 벡터 토큰 1개만 / dcvg = + 8×8 격자 토큰 64개(LN → Linear(128 → dc) + 학습 위치 임베딩). Attn Pool · Patch Linear · 벡터 뒤 잔차 블록(sem_blk)은 뺌.
+        블록 마지막 Linear는 0으로 시작. 격자 쪽을 맨 뒤에 만들어 dcv와 dcvg의 벡터 쪽 시작값이 같음"""
+        assert self.mem == 'branch' and hasattr(self, 'sem_vlin') and not hasattr(self, 'sem_lin') and not hasattr(self, 'rw') and not self.sem_loc, 'A71은 mem branch · vit_lin에서만'
+        K = len(self.sem_vlin); dc = self.sem_tok[0][1].out_features; c = 128
+        del self.sem_pool, self.sem_clip_proj, self.sem_vred, self.sem_vlin
+        if hasattr(self, 'sem_blk'): del self.sem_blk
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(71)
+            self.sem_down = nn.ModuleList([nn.Sequential(LN2d(1024), nn.Conv2d(1024, c, 2, stride=2)) for _ in range(K)])
+            self.sem_cnx = nn.ModuleList([nn.Sequential(ConvNeXtBlock(c), ConvNeXtBlock(c)) for _ in range(K)])
+            for q in self.sem_cnx:
+                for b in q: nn.init.zeros_(b.f2.weight); nn.init.zeros_(b.f2.bias)
+            self.sem_flat = nn.ModuleList([nn.Linear(64 * c, 1024) for _ in range(K)])
+            if grid:
+                self.sem_grid = nn.ModuleList([nn.Sequential(nn.LayerNorm(c), nn.Linear(c, dc)) for _ in range(K)])
+                self.sem_grid_pos = nn.ParameterList([nn.Parameter(torch.randn(64, dc) * 0.02) for _ in range(K)])
 
     def train(self, mode=True):
         super().train(mode); self.encoders.eval(); return self
@@ -481,11 +501,18 @@ class Prism(nn.Module):
                 if hasattr(self, 'sem_vlin'): sv = sv + _route(self.sem_vlin, subj, _route(self.sem_vred, subj, tok[:, :, 1:].mean(1)).flatten(1))
             else:                                                                    # A70: Attn Pool 없이 Patch Linear만 (cnx: 그 앞 16×16 격자에 ConvNeXt 블록 × 2). 입력은 위 Patch Linear와 같은 ViT 출력 프레임 평균
                 g_ = tok[:, :, 1:].mean(1)                                           # [B, 256, 1024], patch 순서 = 행 우선 16×16
-                if self.sem_read == 'cnx': g_ = _route(self.sem_cnx, subj, g_.transpose(1, 2).reshape(B, -1, 16, 16)).flatten(2).transpose(1, 2)
-                sv = _route(self.sem_vlin, subj, _route(self.sem_vred, subj, g_).flatten(1))
+                if self.sem_read in ('dcv', 'dcvg'):                                 # A71: 8×8 × 128 특징 지도 → 벡터 (+ 격자 토큰)
+                    fm = _route(self.sem_cnx, subj, _route(self.sem_down, subj, g_.transpose(1, 2).reshape(B, -1, 16, 16)))   # [B, 128, 8, 8]
+                    sv = _route(self.sem_flat, subj, fm.flatten(1))
+                else:
+                    if self.sem_read == 'cnx': g_ = _route(self.sem_cnx, subj, g_.transpose(1, 2).reshape(B, -1, 16, 16)).flatten(2).transpose(1, 2)
+                    sv = _route(self.sem_vlin, subj, _route(self.sem_vred, subj, g_).flatten(1))
             out['sem_clip'] = F.normalize(sv, dim=-1)
             sem_feat = _route(self.sem_tok, subj, _route(self.sem_blk, subj, sv) if hasattr(self, 'sem_blk') else sv)[:, None]   # Semantic Features [B, 1, dc] (S-1: 블록 × N 뒤)
             out['sem_vec'] = sem_feat[:, 0]
+            if self.sem_read == 'dcvg':                                              # A71: 벡터 토큰 뒤에 격자 토큰 64개 (행 우선 8×8) → [B, 65, dc]
+                ps = self.sem_grid_pos[0][None] if len(self.sem_grid_pos) == 1 else torch.stack([self.sem_grid_pos[i] for i in subj.tolist()])
+                sem_feat = torch.cat([sem_feat, _route(self.sem_grid, subj, fm.flatten(2).transpose(1, 2)) + ps], 1)
             if self.sem_loc:                                                         # 11-15 A: + 위치 토큰 g×g개 → [B, 1 + g², dc] (디코더 Semantic cross-attention이 위치마다 다른 곳을 볼 수 있게)
                 g = self.sem_loc; k = 16 // g; lt = _route(self.sem_loc_proj, subj, tok[:, :, 1:].mean(1))   # [B, 256, dc]
                 lt = lt.reshape(B, g, k, g, k, -1).mean((2, 4)).flatten(1, 2) + self.sem_loc_pos
