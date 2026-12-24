@@ -333,6 +333,39 @@ class Prism(nn.Module):
             layer = nn.TransformerDecoderLayer(dc, 12, 4 * dc, dropout=dropout, batch_first=True, norm_first=True)
             self.dec = nn.TransformerDecoder(layer, dec_layers)
         self.tok_out = nn.Sequential(nn.LayerNorm(dc), nn.Linear(dc, 1024))
+        self.front = 'full'   # A40: set_front로 바꿈
+        self.sem_read = 'both'   # A70: set_sem_read로 바꿈
+
+    def set_front(self, front):
+        """A40: 앞단(Temporal Stem · SV Encoder) 빼기. 다 만든 뒤 갈아 끼워 나머지 모듈 초기값 · 난수 순서는 'full'과 같음.
+        none = ViT 출력(feat_norm 뒤, 257 × 1024) 전체를 Semantic이 받음 (sem_pool · sem_clip_proj 입력 384 → 1024) / branch = 갈래마다 LayerNorm + Linear(1024 → 384 · 384 · 256)"""
+        assert front in ('full', 'none', 'branch'); self.front = front
+        if front == 'full': return
+        assert self.mem == 'branch' and self.sem_pool_mode == 'attn' and not self.v_patch and self.var_heads == 'none' and not self.bank_K and not self.comp_sel and self.app_in == 'vit', 'A40은 1명 모델 설정에서만'
+        d = 1024; K = len(self.sem_pool)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(40)
+            if front == 'none':
+                self.sem_pool = nn.ModuleList([nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1)) for _ in range(K)])
+                self.sem_clip_proj = nn.ModuleList([nn.Sequential(nn.LayerNorm(d), nn.Linear(d, 1024), nn.GELU(), nn.Linear(1024, 1024)) for _ in range(K)])
+            else: self.front_lin = nn.ModuleList([nn.Sequential(nn.LayerNorm(d), nn.Linear(d, w)) for w in self.splits])
+        self.temporal = nn.Identity(); self.shared = nn.Identity()
+
+    def set_sem_read(self, mode):
+        """A70: Semantic 벡터 읽는 법. 다 만든 뒤 갈아 끼워 나머지 모듈 초기값 · 난수 순서는 'both'와 같음 (set_front 다음에 부름).
+        both = Attn Pool → MLP에 Patch Linear를 더함 (이전 그대로) / lin = Patch Linear만 / cnx = 16×16 격자에서 ConvNeXt 블록 × 2(1024채널) → Patch Linear.
+        lin · cnx는 sem_vlin을 PyTorch 기본 초기화로(0이면 정규화 앞 벡터가 0), cnx 블록은 f2를 0으로 시작해 처음에는 lin과 같은 출력"""
+        assert mode in ('both', 'lin', 'cnx'); self.sem_read = mode
+        if mode == 'both': return
+        assert self.mem == 'branch' and hasattr(self, 'sem_vlin') and not hasattr(self, 'sem_lin') and not hasattr(self, 'rw'), 'A70은 mem branch · vit_lin에서만'
+        del self.sem_pool, self.sem_clip_proj; K = len(self.sem_vlin)
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(70)
+            for m in self.sem_vlin: m.reset_parameters()
+            if mode == 'cnx':
+                self.sem_cnx = nn.ModuleList([nn.Sequential(ConvNeXtBlock(1024), ConvNeXtBlock(1024)) for _ in range(K)])
+                for q in self.sem_cnx:
+                    for b in q: nn.init.zeros_(b.f2.weight); nn.init.zeros_(b.f2.bias)
 
     def train(self, mode=True):
         super().train(mode); self.encoders.eval(); return self
@@ -415,7 +448,8 @@ class Prism(nn.Module):
         tok = self.encode_frames(fmri, subj).float()
         if self.feat_norm: tok = (tok - self.feat_mu[subj][:, None]) / self.feat_sd[subj][:, None]
         B, T, N, D = tok.shape
-        if self.arch == 'fig':
+        if self.front != 'full': x = tok   # A40
+        elif self.arch == 'fig':
             x = self.temporal(tok, self.frame_emb(frame_idx))   # LN → + Frame Emb. → 프레임 축 conv
         else:
             x = self.temporal(tok + self.frame_emb(frame_idx)[:, :, None, :])        # 이전: Frame Emb. 더한 뒤 Stem (잔차)
@@ -425,23 +459,30 @@ class Prism(nn.Module):
             g = torch.sigmoid(self.sel_w); out['sel_gate'] = g
             s, v, p = (lin(mixed * g[i].to(mixed.dtype)) for i, lin in enumerate(self.sel_lin))
         else:
-            s, v, p = mixed.split(self.splits, dim=-1)                              # 채널 분할 (학습 파라미터 없음)
+            s, v, p = mixed.split(self.splits, dim=-1) if self.front != 'branch' else tuple(l(mixed) for l in self.front_lin)   # A40
+            if self.front == 'none': s = mixed   # A40
+            #                            # 채널 분할 (학습 파라미터 없음)
         if self.app_head: out['app'] = _route(self.app, subj, (tok if self.app_in == 'vit' else mixed if self.app_in == 'all' else v).mean(1))   # 11-28 F-1: 자르기 전 Mixed 전체 / 11-29 F-3 'v': Variational 갈래만 → 질감 PC1 · PC2 [B, 2]
         if bank_init and getattr(self, 'bank_in', 'perc') == 'perc' and getattr(self, 'match_in', 'bank') == 'bank': return {'bank_cur': self.bank_cur(p)}                         # P-5: Bank 채우기용 (학습 전 한 번)
         # Semantic (피험자별): 프레임 평균(정적 성분) → (front) CLIP Projection → 패치 16×16 격자 → ConvNeXt식 encoder → Semantic Features [B, 256, dc]
         st = s[:, :, 1:].mean(1)                                                     # [B, 256, ds]
         if self.mem == 'branch':                                                     # 11-13: attention pooling → CLIP Projection → 벡터 1개
-            sl = _route(self.sem_pool, subj, st).squeeze(-1).float() if self.sem_pool_mode == 'attn' else torch.zeros(st.shape[:2], device=st.device)   # F-4 mean: 점수 0 → softmax = 균등 1/256
-            if hasattr(self, 'rw'): pw_s = self.rw.patch('s', subj); sl = sl + torch.log(pw_s + 1e-4); out['rw_s'] = pw_s   # 11-20 (b): 공통 영역 가중
-            aw = torch.softmax(sl, -1); out['sem_attn'] = aw   # [B, 256] 어느 뇌 조각을 보나
-            sv = _route(self.sem_clip_proj, subj, (aw[..., None].to(st.dtype) * st).sum(1))                     # [B, 1024]
-            if hasattr(self, 'sem_lin'):
-                xl = fmri
-                if self.lin_norm:
-                    m_ = (xl != 0).to(xl.dtype); n_ = m_.sum((2, 3), keepdim=True).clamp_min(1); mu_ = (xl * m_).sum((2, 3), keepdim=True) / n_
-                    xl = (xl - mu_) / ((((xl - mu_) ** 2 * m_).sum((2, 3), keepdim=True) / n_).sqrt() + 1e-6) * m_
-                sv = sv + _route(self.sem_lin, subj, xl.mean(1).flatten(1).to(sv.dtype))
-            if hasattr(self, 'sem_vlin'): sv = sv + _route(self.sem_vlin, subj, _route(self.sem_vred, subj, tok[:, :, 1:].mean(1)).flatten(1))
+            if self.sem_read == 'both':
+                sl = _route(self.sem_pool, subj, st).squeeze(-1).float() if self.sem_pool_mode == 'attn' else torch.zeros(st.shape[:2], device=st.device)   # F-4 mean: 점수 0 → softmax = 균등 1/256
+                if hasattr(self, 'rw'): pw_s = self.rw.patch('s', subj); sl = sl + torch.log(pw_s + 1e-4); out['rw_s'] = pw_s   # 11-20 (b): 공통 영역 가중
+                aw = torch.softmax(sl, -1); out['sem_attn'] = aw   # [B, 256] 어느 뇌 조각을 보나
+                sv = _route(self.sem_clip_proj, subj, (aw[..., None].to(st.dtype) * st).sum(1))                     # [B, 1024]
+                if hasattr(self, 'sem_lin'):
+                    xl = fmri
+                    if self.lin_norm:
+                        m_ = (xl != 0).to(xl.dtype); n_ = m_.sum((2, 3), keepdim=True).clamp_min(1); mu_ = (xl * m_).sum((2, 3), keepdim=True) / n_
+                        xl = (xl - mu_) / ((((xl - mu_) ** 2 * m_).sum((2, 3), keepdim=True) / n_).sqrt() + 1e-6) * m_
+                    sv = sv + _route(self.sem_lin, subj, xl.mean(1).flatten(1).to(sv.dtype))
+                if hasattr(self, 'sem_vlin'): sv = sv + _route(self.sem_vlin, subj, _route(self.sem_vred, subj, tok[:, :, 1:].mean(1)).flatten(1))
+            else:                                                                    # A70: Attn Pool 없이 Patch Linear만 (cnx: 그 앞 16×16 격자에 ConvNeXt 블록 × 2). 입력은 위 Patch Linear와 같은 ViT 출력 프레임 평균
+                g_ = tok[:, :, 1:].mean(1)                                           # [B, 256, 1024], patch 순서 = 행 우선 16×16
+                if self.sem_read == 'cnx': g_ = _route(self.sem_cnx, subj, g_.transpose(1, 2).reshape(B, -1, 16, 16)).flatten(2).transpose(1, 2)
+                sv = _route(self.sem_vlin, subj, _route(self.sem_vred, subj, g_).flatten(1))
             out['sem_clip'] = F.normalize(sv, dim=-1)
             sem_feat = _route(self.sem_tok, subj, _route(self.sem_blk, subj, sv) if hasattr(self, 'sem_blk') else sv)[:, None]   # Semantic Features [B, 1, dc] (S-1: 블록 × N 뒤)
             out['sem_vec'] = sem_feat[:, 0]
@@ -585,6 +626,8 @@ def build_from_ckpt(ck, repo):
                   lin_norm=bool(int(args.get('lin_norm', 0) or 0)), region_w=bool(int(args.get('region_w', 0) or 0)), comp_sel=bool(int(args.get('comp_sel', 0) or 0)),
                   bank=int(ck['model']['bank_h'].shape[1]) if 'bank_h' in ck['model'] else 0, bank_c=int(args.get('bank_c', 32) or 32), bank_lam=float(args.get('bank_lam', 0.9) or 0.9),
                   app_head=float(args.get('lam_app', 0) or 0) > 0, bank_temp=bool(int(args.get('bank_temp', 0) or 0)), bank_in=args.get('bank_in', 'perc') or 'perc', app_in=args.get('app_in', 'all') or 'all', sem_pool=args.get('sem_pool', 'attn') or 'attn', sem_block=int(args.get('sem_block', 0) or 0), v_patch=bool(int(args.get('v_patch', 1))), n_views=int(args.get('tok_views', 1) or 1), match_in=args.get('match_in', 'bank') or 'bank', bri_head=float(args.get('lam_bri', 0) or 0) > 0)
+    model.set_front(args.get('front', 'full') or 'full')   # A52: 체크포인트의 앞단대로
+    model.set_sem_read(args.get('sem_read', 'both') or 'both')   # A70
     check_load(model, ck['model'])
     return model
 

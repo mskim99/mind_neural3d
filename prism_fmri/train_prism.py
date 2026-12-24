@@ -38,6 +38,8 @@ p.add_argument('--var_mode', default='feat', choices=['feat', 'value'])   # Vari
 p.add_argument('--sem_clip', default='front', choices=['front', 'back'])   # front: CLIP Projection이 Semantic 경로 앞 (11-06 구조도) / back: 이전 곁가지
 p.add_argument('--sem_pool', default='attn', choices=['attn', 'mean'])
 p.add_argument('--v_patch', type=int, default=1)   # 12-01 S-2: 0이면 디코더 메모리에서 Variational patch 토큰 빼기 (V cross-attention 없음, --var_heads none과 같이)
+p.add_argument('--front', default='full', choices=['full', 'none', 'branch'])   # A40: 앞단(Temporal Stem · SV Encoder) 빼기
+p.add_argument('--sem_read', default='both', choices=['both', 'lin', 'cnx'])   # A70: Semantic 읽기 (prism.set_sem_read)
 p.add_argument('--sem_block', type=int, default=0)   # 11-30 S-1: Semantic (+) 뒤 벡터 잔차 블록 개수 (LN → FFN, 마지막 0 초기화), 0이면 지금 그대로   # 11-30 F-4: mean = Semantic attention pooling 대신 파라미터 없는 패치 평균
 p.add_argument('--var_heads', default='sr', choices=['sr', 'csr', 'sil', 'view', 'shape', 'none'])   # 11-30 F-4: none = Variational head(Shape Head) · L_var · Aggregate 없음   # sr: Scale + 3D 크기 비율 (11-06) / csr: 이전 Center · Scale · Rotate / sil · view: 변하는 정보 (11-09)
 p.add_argument('--view_tgt', default='')      # sil · view 정답 npz (build_view_targets.py)
@@ -185,7 +187,7 @@ if a.bank:
     BANK_K = len([k for k in (l.strip() for l in open(os.path.join(a.data_root, 'annotations', 'core_train_list.txt'))) if k and os.path.exists(f'{a.tgt}/dino/{k.split("/")[1]}.npy')])
 else: BANK_K = 0
 model = Prism(enc, n_classes=len(SYN), n_subjects=len(SUBS), var_mode=a.var_mode, arch=a.arch, sem_clip=a.sem_clip, var_heads=a.var_heads,
-              vdim=a.vdim, film=bool(a.film), dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, lin_norm=bool(a.lin_norm), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch), n_views=a.tok_views, match_in=a.match_in, bri_head=a.lam_bri > 0).to(dev)
+              vdim=a.vdim, film=bool(a.film), dropout=a.dropout, lin_path=bool(a.lin_path), in_norm=bool(a.in_norm), feat_norm=bool(a.feat_norm), vit_lin=a.vit_lin, mem=a.mem, sv_enc=bool(a.sv_enc), v_center=bool(a.v_center), v_pool=a.v_pool, sem_loc=a.sem_loc, lin_norm=bool(a.lin_norm), region_w=bool(a.region_w), region_prior=(np.load(a.region_prior)['prior'] if a.region_prior else None), rw_range=(a.rw_lo, a.rw_hi), comp_sel=bool(a.comp_sel), bank=BANK_K, bank_c=a.bank_c, bank_lam=a.bank_lam, app_head=a.lam_app > 0, bank_temp=bool(a.bank_temp), bank_in=a.bank_in, app_in=a.app_in, sem_pool=a.sem_pool, sem_block=a.sem_block, v_patch=bool(a.v_patch), n_views=a.tok_views, match_in=a.match_in, bri_head=a.lam_bri > 0); model.set_front(a.front); model.set_sem_read(a.sem_read); model = model.to(dev)
 STATE = lambda: model.trainable_state_dict()
 model.prototypes.copy_(build_prototypes())
 P9_TRAIN = (('match_lin.', 'match_bn.') if a.match_in == 'sem' else ('bank_lin.', 'bank_bn.')) + ('bank_t', 'subj_proj.', 'subj_cls.', 'film.', 'dec.', 'tok_out.', 'query', 'type_emb') + (('bri.',) if a.lam_bri > 0 else ())   # P-9 학습 범위 (나머지 고정)
@@ -255,7 +257,7 @@ class BalancedBatches(torch.utils.data.Sampler):
 train_set = ShapeSet('train')
 tl = DataLoader(train_set, batch_sampler=BalancedBatches(train_set.items, a.bs), num_workers=a.workers, persistent_workers=True)
 vl = DataLoader(ShapeSet('test'), batch_size=a.bs, shuffle=False, num_workers=a.workers)
-hl = DataLoader(ShapeSet('hold'), batch_size=a.bs, shuffle=False, num_workers=a.workers) if a.holdout > 0 else None
+hl = DataLoader(ShapeSet('hold'), batch_size=1, shuffle=False, num_workers=a.workers) if a.holdout > 0 else None
 SAVE_STEPS = {int(x) for x in a.save_steps.split(',') if x.strip()}
 step = 0; latest = f'{a.out_dir}/model_latest.pt'
 if a.resume and os.path.exists(latest):
@@ -343,8 +345,8 @@ def write(split, L, tot):
 
 @torch.no_grad()
 def validate(loader=None, tag='val'):
-    loader = loader or vl; model.eval(); acc = {}; per = {}
-    for b in loader:
+    loader = loader or vl; model.eval(); acc = {}; per = {}; rows = []   # A39: hold는 물체 하나씩 → 물체별 값 저장
+    for bi, b in enumerate(loader):
         b = to_dev(b)
         with torch.autocast('cuda', dtype=torch.bfloat16):
             out = model(b['fmri'], b['frame_idx'], b['subj'], view_idx=b.get('view_idx'))
@@ -354,8 +356,13 @@ def validate(loader=None, tag='val'):
         for k, v in L.items(): acc.setdefault(k, []).append(float(v))
         hit = ((out['sem_clip'].float() @ model.prototypes.t()).argmax(-1) == b['cls']).float()
         for si in b['subj'].unique().tolist(): per.setdefault(si, []).extend(hit[b['subj'] == si].tolist())
+        if tag == 'hold':   # A39
+            assert len(b['cls']) == 1; k_ = loader.dataset.items[bi][1]; rows.append(f"{step},{k_},{float(L['tok_mse']):.6f},{float(L['tok_cos']):.6f},{float(L['proto']):.6f},{int(hit[0])}\n")
     L = {k: float(np.mean(v)) for k, v in acc.items()}
     tot = float(total_loss(L)); write(tag, L, tot)
+    if rows:   # A39
+        f_ = f'{a.out_dir}/hold_perobj.csv'; new_ = not os.path.exists(f_)
+        with open(f_, 'a') as h_: h_.write(('step,key,tok_mse,tok_cos,proto,hit\n' if new_ else '') + ''.join(rows))
     print(f'[{tag}] step {step} total {tot:.4f} tok_cos {L["tok_cos"]:.4f} proto_acc {L["proto_acc"]:.3f} '
           f'rot {L["rot"]:.4f} ratio {L["ratio"]:.4f} vt {L["vt"]:.4f} subj_acc {L["subj_acc"]:.3f} '
           + (f'w_ent {L["w_ent"]:.3f} w_max {L["w_max"]:.5f} r {L["r_mean"]:.3f} tau {L["tau"]:.4f} ' if a.bank else '')
